@@ -10,12 +10,16 @@ Each event or task is one heading. Its UID is kept in the =UID= property.
 - =SUMMARY= is the heading.
 - =DTSTART=, =DTEND= and =DURATION= are an active timestamp on your computer's
   clock, such as =<2026-11-03 Tue 09:00-10:00>=, a range for several days.
+  A time range that ends before it starts, =22:00-06:00=, ends on the next
+  day, in a timestamp and in a date by rule alike.
 - A weekly, monthly or yearly rule that Org's repeater can say is the repeater:
   =+1w=, =+2w=, =+1m=, =+1y=.
 - A rule such as the second Tuesday, Mondays and Fridays, every other week on
   two days, three times only, or until a day is a date by rule, as the repeat
   menu of the date prompt writes it (~C-c C-s~, then ~C-r~): =<%%(and
   (diary-block 11 10 2026 1 12 2027) (diary-float t 2 2)) 18:00-20:00>=.
+- =RDATE=, a time added to an event, is one more timestamp in its entry. One
+  cancelled is left out, and one moved is where it was moved to.
 - =EXDATE=, or a time changed alone, is a note in the logbook of the time
   cancelled or moved. Cancelling one time (~C-c X~ then ~t~) and scheduling one
   time elsewhere (~C-c C-s~) write the same notes.
@@ -31,14 +35,18 @@ Each event or task is one heading. Its UID is kept in the =UID= property.
 - =DESCRIPTION= is an example block named =description=.
 
 Read back, an entry gives the same properties. Several timestamps in one entry
-are an event each, the UID of the second and later ones followed by their day.
-Everything else the calendar keeps of an event (attendees, alarms, its own
-properties) is kept as it was. Times the entry still says as the calendar did
-are sent as the calendar wrote them.
+are one event: the first is its start, and its rule when it repeats, and each
+other one is a time added to it (=RDATE=). Only the first may repeat, and
+either every one has a time of day or none has; an entry that is otherwise is
+not sent, and the sync says why. A calendar file that an older caldav wrote,
+with an event for each time of an entry, is read into one entry, and sent back
+as one event at the next sync. Everything else the calendar keeps of an event
+(attendees, alarms, its own properties) is kept as it was. Times the entry
+still says as the calendar did are sent as the calendar wrote them.
 
-Words from a calendar stay words. A title stays on one line, a description stays
-inside its block, and neither can become a heading, a link, a timestamp, a clock
-or a note the agenda reads.
+Words from a calendar stay words. A title, a place and a UID each stay on one
+line, a description stays inside its block, and none can become a heading, a
+link, a timestamp, a clock or a note the agenda reads.
 
 ** Calendar files
 
@@ -56,4 +64,3 @@ character.
 - Recurrences cover every part of a rule of recurrence, extra dates, dates taken
   out, and occurrences changed one by one. They are expanded only within the
   days asked for, and are checked against the examples in RFC 5545 itself.
-

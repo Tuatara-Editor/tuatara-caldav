@@ -25,10 +25,19 @@ What the package never does, what it refuses, and how to find a fault.
 
 A calendar file comes from elsewhere and is never trusted.
 
-- A request is bounded at 32 MB and 60 seconds.
-- The reader refuses a calendar file larger than 16 MB, or with components
+- A request is bounded at 32 MiB and 60 seconds.
+- The reader refuses a calendar file larger than 16 MiB, or with components
   nested more than 20 deep.
+- A sync fetches at most 2,000 events of one calendar, and the next sync
+  fetches the rest. A first sync of a large calendar shows part of it until
+  then.
+- A =:password-command= is given two minutes, time to type a passphrase in
+  gpg's window.
 - No more than 10,000 occurrences of one event are worked out at once.
+- The rules of one calendar file, or of one sync of a calendar, look at no
+  more than 4,000,000 days together (a rule of hours, minutes or seconds counts
+  its times), and no more than four rules of one event or time zone are read.
+  Past that, the file's rules give no more times.
 
 ** When nothing is said
 
@@ -55,4 +64,3 @@ server=, =Could not resolve host=, =Operation timed out=).
   Use its =https://...ts.net/= address (chapter 2, B, step 7).
 - =says no calendars=: make a calendar first, in chapter 2 B step 4 or in
   EteSync.
-

@@ -43,7 +43,7 @@ and VALUES a list of strings."))
   "A component of a calendar file, as calendar (VCALENDAR) or event (VEVENT)."
   (name "" :type string :documentation "The name of ICAL-COMPONENT in capitals, as VCALENDAR or VEVENT.")
   (properties nil :type list :documentation "The properties of ICAL-COMPONENT in the order written.")
-  (components nil :type list :documentation "The components within ICAL-COMPONENT."))
+  (components nil :type list :documentation "The components within ICAL-COMPONENT, in the order written."))
 
 (defun ical-property-of (component name)
   "COMPONENT's first property named NAME, such as start (DTSTART), or NIL."
@@ -217,15 +217,5 @@ file: to STREAM, or as a string when STREAM is NIL. Lines end carriage return
 
 (setf (documentation 'make-ical-property 'function)
       "A property of a component named NAME, its VALUE as written and its PARAMETERS, a list of (NAME . VALUES)."
-      (documentation 'ical-property-p 'function) "True when the object given is an ICAL-PROPERTY."
-      (documentation 'ical-property-name 'function) "A property's name in capitals, such as start (DTSTART)."
-      (documentation 'ical-property-value 'function) "A property's value as written, escapes kept."
-      (documentation 'ical-property-parameters 'function)
-      "A property's parameters, a list of (NAME . VALUES), VALUES a list of strings."
       (documentation 'make-ical-component 'function)
-      "A component named NAME, such as event (VEVENT), of PROPERTIES and the COMPONENTS within it."
-      (documentation 'ical-component-p 'function) "True when the object given is an ICAL-COMPONENT."
-      (documentation 'ical-component-name 'function)
-      "A component's name in capitals, such as calendar (VCALENDAR) or event (VEVENT)."
-      (documentation 'ical-component-properties 'function) "A component's properties, in the order written."
-      (documentation 'ical-component-components 'function) "The components within a component, in the order written.")
+      "A component named NAME, such as event (VEVENT), of PROPERTIES and the COMPONENTS within it.")

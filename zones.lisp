@@ -58,7 +58,7 @@ at most."
                       :start (ical-local start)
                       :from from :to to
                       :name (let ((v (ical-value-of o "TZNAME"))) (and v (ical-text v)))
-                      :rules (loop for p in (ical-properties-of o "RRULE")
+                      :rules (loop for p in (rule-properties o)
                                    for r = (read-ical-recur (ical-property-value p))
                                    when r collect r)
                       :dates (loop for p in (ical-properties-of o "RDATE")

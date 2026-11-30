@@ -177,6 +177,21 @@ them by their unique identifier (UID))."
 
 ;;; Your lines in an entry, kept when the server's version is written
 
+(defparameter *event-property-scanner*
+  (cl-ppcre:create-scanner (format nil "(?i)^:(~a|LOCATION|~a):" *uid-property* *rule-property*))
+  "The lines of an entry's property drawer that are its event's, made ready once.")
+
+(defparameter *description-name-scanner*
+  (cl-ppcre:create-scanner (format nil "(?i)^#\\+name:[ \\t]*~a[ \\t]*$" *description-name*))
+  "The line naming an entry's description block, trimmed, made ready once.")
+
+(defparameter *uid-line-scanner*
+  (cl-ppcre:create-scanner (format nil "(?mi)^[ \\t]*:~a:.*\\n" *uid-property*))
+  "An entry's lines of its unique identifier (UID) property, made ready once.")
+
+(defparameter *tags-scanner* (cl-ppcre:create-scanner "\\s(:[^\\s:]+(?::[^\\s:]+)*:)$")
+  "The tags at the end of a heading line, made ready once: they are its first register.")
+
 (defun timestamp-line-p (line)
   "True when LINE holds active timestamps alone, as an entry written here holds
 its times."
@@ -196,13 +211,13 @@ notes of times cancelled and moved, and the rest of its text."
               ((string-equal trimmed ":LOGBOOK:") (setf in :logbook))
               ((and in (string-equal trimmed ":END:")) (setf in nil))
               ((eq in :props)
-               (unless (cl-ppcre:scan (format nil "(?i)^:(~a|LOCATION|~a):" *uid-property* *rule-property*) trimmed)
+               (unless (cl-ppcre:scan *event-property-scanner* trimmed)
                  (push line props)))
               ((eq in :logbook)
                (unless (cl-ppcre:scan "^- State \"(CANCELLED|MOVED)\"" trimmed) (push line logbook)))
               ((and (null body) (null props) (null logbook) (org-planning-line-p trimmed)))
               ((timestamp-line-p line))
-              ((cl-ppcre:scan (format nil "(?i)^#\\+name:[ \\t]*~a[ \\t]*$" *description-name*) trimmed)
+              ((cl-ppcre:scan *description-name-scanner* trimmed)
                (setf in :name))
               ((and (eq in :name) (cl-ppcre:scan "(?i)^#\\+begin_example" trimmed)) (setf in :description))
               (t (setf in nil) (push line body)))))
@@ -229,7 +244,7 @@ its times, before its description."
                     ((and (eq in :logbook) (string-equal trimmed ":END:"))
                      (unless logbook-done (dolist (l logbook) (put l)) (setf logbook-done t))
                      (put line) (setf in nil))
-                    ((cl-ppcre:scan (format nil "(?i)^#\\+name:[ \\t]*~a" *description-name*) trimmed)
+                    ((cl-ppcre:scan *description-name-scanner* trimmed)
                      (body-here) (put line))
                     (t (put line)))))
           (body-here))
@@ -237,10 +252,11 @@ its times, before its description."
 
 (defun heading-tagged (heading-line tag)
   "HEADING-LINE, an entry's first line, with TAG among its tags."
-  (let ((line (string-right-trim '(#\Space #\Tab #\Return) heading-line)))
-    (cond ((cl-ppcre:scan (format nil ":~a:(?:\\S*:)?$" (cl-ppcre:quote-meta-chars tag)) line) line)
-          ((cl-ppcre:scan "\\s:[^\\s:]+(?::[^\\s:]+)*:$" line) (format nil "~a~a:" line tag))
-          (t (format nil "~a :~a:" line tag)))))
+  (let* ((line (string-right-trim '(#\Space #\Tab #\Return) heading-line))
+         (tags (nth-value 1 (cl-ppcre:scan-to-strings *tags-scanner* line))))
+    (cond ((null tags) (format nil "~a :~a:" line tag))
+          ((search (format nil ":~a:" tag) (aref tags 0)) line)
+          (t (format nil "~a~a:" line tag)))))
 
 (defun removed-entry (text)
   "TEXT, an entry whose event was deleted on its server, tagged removed, its
@@ -265,26 +281,27 @@ in it are kept."
   "TEXT, an entry, without its unique identifier (UID) property, its property
 drawer gone when nothing is left in it: a copy that is no event's."
   (cl-ppcre:regex-replace-all "(?mi)^[ \\t]*:PROPERTIES:[ \\t]*\\n[ \\t]*:END:[ \\t]*\\n"
-                          (cl-ppcre:regex-replace-all (format nil "(?mi)^[ \\t]*:~a:.*\\n" *uid-property*) text "")
+                          (cl-ppcre:regex-replace-all *uid-line-scanner* text "")
                           ""))
 
 (defun with-uid (text uid)
   "TEXT, an entry, with the unique identifier (UID) UID as its UID property, in
-its property drawer, made after its heading and planning when it has none."
-  (if (cl-ppcre:scan "(?mi)^[ \\t]*:PROPERTIES:[ \\t]*$" text)
-      (cl-ppcre:regex-replace-all "(?mi)^([ \\t]*:PROPERTIES:[ \\t]*\\n)"
-                                  text
-                                  (format nil "\\1:~a: ~a~%" *uid-property* (field uid)))
-      (let* ((first-end (or (position #\Newline text) (length text)))
-             (after (min (length text) (1+ first-end)))
-             (planning-end (if (org-planning-line-p text
-                                                    :start after
-                                                    :end (or (position #\Newline text :start after) (length text)))
-                               (min (length text) (1+ (or (position #\Newline text :start after) (1- (length text)))))
-                               after)))
-        (format nil "~a~@[~%~*~]:PROPERTIES:~%:~a: ~a~%:END:~%~a"
-                (subseq text 0 planning-end) (and (= planning-end (length text)) (not (ends-with-newline-p text)))
-                *uid-property* (field uid) (subseq text planning-end)))))
+its first property drawer, made after its heading and planning when it has
+none."
+  (multiple-value-bind (start end) (cl-ppcre:scan "(?mi)^[ \\t]*:PROPERTIES:[ \\t]*$" text)
+    (declare (ignore start))
+    (if end
+        (format nil "~a~%:~a: ~a~a" (subseq text 0 end) *uid-property* (field uid) (subseq text end))
+        (let* ((first-end (or (position #\Newline text) (length text)))
+               (after (min (length text) (1+ first-end)))
+               (planning-end (if (org-planning-line-p text
+                                                      :start after
+                                                      :end (or (position #\Newline text :start after) (length text)))
+                                 (min (length text) (1+ (or (position #\Newline text :start after) (1- (length text)))))
+                                 after)))
+          (format nil "~a~@[~%~*~]:PROPERTIES:~%:~a: ~a~%:END:~%~a"
+                  (subseq text 0 planning-end) (and (= planning-end (length text)) (not (ends-with-newline-p text)))
+                  *uid-property* (field uid) (subseq text planning-end))))))
 
 ;;; Events compared as the calendar would read them
 
@@ -337,7 +354,9 @@ TEXT the entry as EVENT-ENTRY writes it and CONFLICT your copy of the entry when
   (cancelled nil
              :documentation "The unique identifiers (UID) of the entries cancelled here whose events were deleted
 there.")
-  (new-uids nil :documentation "The entries CALENDAR-PASS sent as new events, each (HEADING UID).")
+  (new-uids nil
+            :documentation "The entries CALENDAR-PASS sent as new events, the last first, each (HEADING HASH UID):
+the entry's first line, the hash (STRING-HASH) of its text and the UID it was sent with.")
   (token nil :documentation "The sync token of the state CALENDAR-PASS leaves once written.")
   (events nil :documentation "The events, a list of AGREED, of the state CALENDAR-PASS leaves once written.")
   (ctag nil :documentation "The calendar's tag of its contents (ctag) in the state CALENDAR-PASS leaves.")
@@ -345,7 +364,8 @@ there.")
   (sent 0 :documentation "How many events CALENDAR-PASS sent to the server.")
   (fetched 0 :documentation "How many events CALENDAR-PASS fetched from the server.")
   (missing 0 :documentation "How many events of CALENDAR-PASS have no entry any more, deleted here.")
-  (failed nil :documentation "What the server refused in CALENDAR-PASS, in words."))
+  (failed nil :documentation "What the server refused in CALENDAR-PASS, in words.")
+  (whole nil :documentation "True when CALENDAR-PASS ended whole, neither failing nor stopped part way."))
 
 (defun calendar-pass-edits-p (pass)
   "True when PASS has something to write into the calendars' file."
@@ -377,21 +397,40 @@ changed."
 at CALENDAR-URL."
   (format nil "~a~:[/~;~]~a.ics" calendar-url (uiop:string-suffix-p calendar-url "/") (safe-name uid)))
 
+(defun address-table (pairs)
+  "A table from the addresses of PAIRS, each (ADDRESS . ETAG), to their entity
+tags (ETAG), to look them up in one step."
+  (let ((table (make-hash-table :test 'equal)))
+    (loop for (url . etag) in pairs do (setf (gethash url table) etag))
+    table))
+
+(defun uid-table (list key)
+  "A table of the unique identifiers (UID) KEY gives of each of LIST, to look
+them up in one step."
+  (let ((table (make-hash-table :test 'equal)))
+    (dolist (x list table) (setf (gethash (funcall key x) table) t))))
+
 (defparameter *most-fetched* 2000
   "The most events of one calendar a sync fetches; the next sync fetches the rest.")
 
-(defun sync-calendar (account calendar section &key (zone (system-time-zone)) (now (get-universal-time)))
+(defun calendar-pass-for (calendar)
+  "A CALENDAR-PASS for syncing CALENDAR, a plist of ACCOUNT-CALENDARS, that
+has done nothing yet."
+  (let ((url (getf calendar :url)))
+    (make-calendar-pass url (getf calendar :name) (calendar-directory url))))
+
+(defun sync-calendar (account calendar section &key (zone (system-time-zone)) (now (get-universal-time))
+                                                    (pass (calendar-pass-for calendar)))
   "Sync CALENDAR, a plist of ACCOUNT-CALENDARS, with SECTION, its heading in the
 calendars' file read when the sync began (or NIL): send what changed here,
-fetch what changed there, and write each event fetched as its entry. A
-CALENDAR-PASS of what to write into the file. An entry the server refuses
-is noted in the pass and the others go on. Each time zone the events hold is
-read once (*VTIMEZONES-READ*)."
-  (let* ((url (getf calendar :url))
-         (directory (calendar-directory url))
-         (pass (make-calendar-pass url (getf calendar :name) directory))
-         (*vtimezones-read* (make-hash-table :test 'equal)))
-    (with-periods-together
+fetch what changed there, and write each event fetched as its entry, noting
+it in PASS, a CALENDAR-PASS, which is returned. An entry the server refuses
+is noted in the pass and the others go on. Should the sync fail or be
+stopped part way, PASS still holds what the server agreed to until then,
+the sync token as it was, so that the next sync asks again from there. Each
+time zone the events hold is read once (*VTIMEZONES-READ*)."
+  (let ((*vtimezones-read* (make-hash-table :test 'equal)))
+    (with-steps-together
       (sync-calendar-pass account calendar section pass zone now))
     pass))
 
@@ -403,159 +442,193 @@ read once (*VTIMEZONES-READ*)."
       (let ((by-url (make-hash-table :test 'equal)) (by-uid (make-hash-table :test 'equal))
             ;; the server says nothing changed there since the state was kept
             (unchanged (and ctag (equal ctag (getf calendar :ctag))))
-            (cut nil))
+            (cut nil)
+            ;; the token and tag agreed once the pass ends: the old ones, unless it ends whole
+            (token-after token) (ctag-after ctag))
         (dolist (a agreed) (setf (gethash (agreed-url a) by-url) a (gethash (agreed-uid a) by-uid) a))
-        (flet ((keep (url etag text uid &optional hash)
-                 ;; what the server has now for URL, as agreed
-                 (let* ((was (gethash url by-url))
-                        (file (if was (agreed-file was) (format nil "~a.ics" (random-name)))))
-                   (replace-file (path-join directory file) text :mode #o600)
-                   (let ((a (make-agreed url etag file uid hash)))
-                     (setf (gethash url by-url) a (gethash uid by-uid) a (calendar-pass-kept pass) t))))
-               (forget (url)
-                 (let ((was (gethash url by-url)))
-                   (when was
-                     (remhash url by-url)
-                     ;; the event may be at another address now, its UID kept for that one
-                     (when (eq (gethash (agreed-uid was) by-uid) was) (remhash (agreed-uid was) by-uid))
-                     (setf (calendar-pass-kept pass) t)
-                     (ignore-errors (remove-file (path-join directory (agreed-file was)))))))
-               (refused (entry what status)
-                 (push (format nil "~a refused ~a ~a (~a)" (getf calendar :name) what (agenda-entry-get entry :title)
-                               status)
-                       (calendar-pass-failed pass))))
+        (labels ((keep (url etag text uid &optional hash)
+                   ;; what the server has now for URL, as agreed
+                   (let* ((was (gethash url by-url))
+                          (file (if was (agreed-file was) (format nil "~a.ics" (random-name)))))
+                     (replace-file (path-join directory file) text :mode #o600)
+                     (let ((a (make-agreed url etag file uid hash)))
+                       (setf (gethash url by-url) a (gethash uid by-uid) a (calendar-pass-kept pass) t))))
+                 (forget (url)
+                   (let ((was (gethash url by-url)))
+                     (when was
+                       (remhash url by-url)
+                       ;; the event may be at another address now, its UID kept for that one
+                       (when (eq (gethash (agreed-uid was) by-uid) was) (remhash (agreed-uid was) by-uid))
+                       (setf (calendar-pass-kept pass) t)
+                       (ignore-errors (remove-file (path-join directory (agreed-file was)))))))
+                 (refused (entry what status)
+                   (push (format nil "~a refused ~a ~a (~a)" (getf calendar :name) what (agenda-entry-get entry :title)
+                                 status)
+                         (calendar-pass-failed pass)))
+                 (said (entry &rest arguments)
+                   ;; the events ENTRY says, or NIL, noted, when it cannot be read as any: the others go on
+                   (handler-case (apply #'entry-components entry :zone zone :now now arguments)
+                     (error (e)
+                       (push (format nil "~a: ~a could not be read as an event (~a)" (getf calendar :name)
+                                     (agenda-entry-get entry :title)
+                                     (if (typep e 'entry-error) (entry-error-text e) (string-downcase (type-of e))))
+                             (calendar-pass-failed pass))
+                       nil)))
+                 (send-new (entry uid)
+                   ;; ENTRY, of UID or none yet, sent as a new event, when it says a time
+                   (let* ((new (or uid (new-uid)))
+                          (components (said entry :uid new))
+                          (target (event-url url new)))
+                     (when components
+                       (let ((text (icalendar-write (components-calendar components nil))))
+                         (multiple-value-bind (outcome etag) (put-event account target text nil)
+                           (case outcome
+                             (:done (keep target etag text new)
+                              (unless uid
+                                (push (list (entry-heading-line entry) (string-hash (entry-text entry)) new)
+                                      (calendar-pass-new-uids pass)))
+                              (incf (calendar-pass-sent pass)))
+                             (:changed (refused entry "the new event" "an event is at its address already"))
+                             (t (refused entry "the new event" etag)))))))))
           ;; what changed there since the last sync
-          (multiple-value-bind (changed gone new-token)
-              (if unchanged (values '() '() token) (calendar-changes account calendar token))
-            (when (eq new-token :none)
-              (let ((now-there (calendar-etags account calendar)))
-                (setf changed now-there
-                      gone
-                      (loop for a in agreed
-                            unless (assoc (agreed-url a) now-there :test #'string=)
-                              collect (agreed-url a))
-                      new-token nil)))
-            ;; asked without a token, the answer lists every event there: those agreed and not in it are gone
-            (when (and (null token) (null gone) (not unchanged))
-              (setf gone
-                    (loop for a in agreed
-                          unless (assoc (agreed-url a) changed :test #'string=)
-                            collect (agreed-url a))))
-            (setf changed
-                  (remove-if (lambda (c) (let ((a (gethash (car c) by-url))) (and a (equal (agreed-etag a) (cdr c)))))
-                             changed))
-            ;; a sync fetches so many at most: the token stays, and the next sync fetches the rest
-            (when (> (length changed) *most-fetched*)
-              (setf changed (subseq changed 0 *most-fetched*)
-                    gone '()
-                    new-token token
-                    cut t))
-            (job-check-stop)
-            ;; what changed here, sent unless it changed there too
-            (let ((changed-urls (mapcar #'car changed)) (conflicts (make-hash-table :test 'equal)))
-              (dolist (entry (and section (getf section :events)))
-                (let* ((uid (entry-property entry *uid-property*))
-                       (local-tags (agenda-entry-get entry :local-tags))
-                       (a (and uid (gethash uid by-uid))))
-                  (unless (or (member *removed-tag* local-tags :test #'string=)
-                              (member *conflict-tag* local-tags :test #'string=)
-                              ;; cancelled before it was ever sent: nothing to send
-                              (and (null a) (cancelled-entry-p entry)))
-                    (job-check-stop)
-                    (cond
-                      ((and a (cancelled-entry-p entry))
-                       ;; cancelled here: its event deleted there, unless it changed there too
-                       (if (member (agreed-url a) changed-urls :test #'string=)
-                           (setf (gethash uid conflicts) (entry-text entry))
-                           (multiple-value-bind (outcome status) (delete-event account (agreed-url a) (agreed-etag a))
-                             (case outcome
-                               (:done (push uid (calendar-pass-cancelled pass))
-                                (forget (agreed-url a))
-                                (incf (calendar-pass-sent pass)))
-                               (:changed (setf (gethash uid conflicts) (entry-text entry))
-                                (push (agreed-url a) changed-urls))
-                               (t (refused entry "the deletion of" status))))))
-                      ((null a)
-                       ;; a new entry: a new event, when it says a time
-                       (let* ((new (or uid (new-uid)))
-                              (components (entry-components entry :uid new :zone zone :now now))
-                              (target (event-url url new)))
-                         (when components
-                           (let ((text (icalendar-write (components-calendar components nil))))
-                             (multiple-value-bind (outcome etag) (put-event account target text nil)
-                               (case outcome
-                                 (:done (keep target etag text new)
-                                  (unless uid
-                                    (push (list (entry-heading-line entry) new) (calendar-pass-new-uids pass)))
-                                  (incf (calendar-pass-sent pass)))
-                                 (:changed (refused entry "the new event" "an event is at its address already"))
-                                 (t (refused entry "the new event" etag))))))))
-                      ;; an entry unchanged since it last agreed with its event: nothing to send
-                      ((eql (agreed-hash a) (string-hash (entry-text entry))))
-                      (t
-                       (let* ((hash (string-hash (entry-text entry)))
-                              (was (agreed-calendar directory a))
-                              (now-components (entry-components entry :agreed was :zone zone :now now)))
-                         (cond
-                           ;; an entry saying no event at all sends nothing: the calendar's stands
-                           ((null now-components))
-                           ((same-events-p now-components (and was (calendar-events was)))
-                            (setf (agreed-hash a) hash (calendar-pass-kept pass) t))
-                           ((member (agreed-url a) changed-urls :test #'string=)
-                            (setf (gethash uid conflicts) (entry-text entry)))
-                           (t
-                            (let ((text (icalendar-write (components-calendar now-components was))))
-                              (multiple-value-bind (outcome etag)
-                                  (put-event account (agreed-url a) text (agreed-etag a))
-                                (case outcome
-                                  (:done (keep (agreed-url a) etag text uid hash)
-                                   (incf (calendar-pass-sent pass)))
-                                  (:changed (setf (gethash uid conflicts) (entry-text entry))
-                                   (push (agreed-url a) changed-urls))
-                                  (t (refused entry "the change of" etag)))))))))))))
-              ;; what changed there, fetched and written as entries here, in the background
-              (dolist (event (fetch-events account calendar (remove-duplicates changed-urls :test #'string=)))
+          (unwind-protect
+              (multiple-value-bind (changed gone new-token)
+                  (if unchanged (values '() '() token) (calendar-changes account calendar token))
+                (when (eq new-token :none)
+                  (let ((now-there (address-table (calendar-etags account calendar))))
+                    (setf changed (loop for url being the hash-keys of now-there using (hash-value etag)
+                                        collect (cons url etag))
+                          gone
+                          (loop for a in agreed
+                                unless (gethash (agreed-url a) now-there)
+                                  collect (agreed-url a))
+                          new-token nil)))
+                ;; asked without a token, the answer lists every event there: those agreed and not in it are gone
+                (when (and (null token) (null gone) (not unchanged))
+                  (let ((there (address-table changed)))
+                    (setf gone
+                          (loop for a in agreed
+                                unless (gethash (agreed-url a) there)
+                                  collect (agreed-url a)))))
+                (setf changed
+                      (remove-if (lambda (c)
+                                   (let ((a (gethash (car c) by-url))) (and a (equal (agreed-etag a) (cdr c)))))
+                                 changed))
+                ;; a sync fetches so many at most: the token stays, and the next sync fetches the rest
+                (when (> (length changed) *most-fetched*)
+                  (setf changed (subseq changed 0 *most-fetched*)
+                        gone '()
+                        new-token token
+                        cut t))
                 (job-check-stop)
-                (destructuring-bind (event-url etag text) event
-                  (let* ((read (ignore-errors (first (icalendar-read text))))
-                         (members (and read (first (uid-groups read)))))
-                    (when members
-                      (let* ((uid (or (ical-value-of (first members) "UID") ""))
-                             (mine (gethash uid conflicts))
-                             (entry (and section (entry-of-uid section uid))))
-                        ;; a conflict where both now say the same is none
-                        (when (and mine entry (same-events-p (entry-components entry :agreed read :zone zone :now now)
-                                                             (calendar-events read)))
-                          (setf mine nil))
-                        (keep event-url etag text uid)
-                        (push (list uid (event-entry members read :level 2 :zone zone :now now) mine)
-                              (calendar-pass-incoming pass))
-                        (incf (calendar-pass-fetched pass)))))))
-              ;; deleted there, or moved there to another address, where it was fetched from
-              (dolist (gone-url gone)
-                (let ((a (gethash gone-url by-url)))
-                  (when a
-                    (unless (find (agreed-uid a) (calendar-pass-incoming pass) :key #'first :test #'equal)
-                      (push (agreed-uid a) (calendar-pass-gone pass)))
-                    (forget gone-url))))
-              (setf (calendar-pass-token pass) new-token
-                    ;; the rest of what changed there is fetched next time, whatever the ctag says
-                    (calendar-pass-ctag pass) (and (not cut) (getf calendar :ctag))
-                    (calendar-pass-kept pass) (or (calendar-pass-kept pass) (not (equal new-token token))
-                                                  (not (equal ctag (calendar-pass-ctag pass))))
-                    (calendar-pass-events pass) (loop for a being the hash-values of by-url collect a)
-                    ;; deleted here: agreed, but no entry, nothing coming to make one and not just sent from an
-                    ;; entry whose UID is still to be written in
-                    (calendar-pass-missing pass)
+                ;; what changed here, sent unless it changed there too
+                (let ((changed-urls (address-table changed))
+                      (conflicts (make-hash-table :test 'equal))
+                      ;; the UIDs of the events fetched, once they are
+                      (incoming nil)
+                      ;; entries with a UID this machine never agreed: sent once what is there is fetched
+                      (unknown '()))
+                  (dolist (entry (and section (getf section :events)))
+                    (let* ((uid (entry-property entry *uid-property*))
+                           (local-tags (agenda-entry-get entry :local-tags))
+                           (a (and uid (gethash uid by-uid))))
+                      (unless (or (member *removed-tag* local-tags :test #'string=)
+                                  (member *conflict-tag* local-tags :test #'string=)
+                                  ;; cancelled before it was ever sent: nothing to send
+                                  (and (null a) (cancelled-entry-p entry)))
+                        (job-check-stop)
+                        (cond
+                          ((and a (cancelled-entry-p entry))
+                           ;; cancelled here: its event deleted there, unless it changed there too
+                           (if (gethash (agreed-url a) changed-urls)
+                               (setf (gethash uid conflicts) (entry-text entry))
+                               (multiple-value-bind (outcome status)
+                                   (delete-event account (agreed-url a) (agreed-etag a))
+                                 (case outcome
+                                   (:done (push uid (calendar-pass-cancelled pass))
+                                    (forget (agreed-url a))
+                                    (incf (calendar-pass-sent pass)))
+                                   (:changed (setf (gethash uid conflicts) (entry-text entry))
+                                    (setf (gethash (agreed-url a) changed-urls) t))
+                                   (t (refused entry "the deletion of" status))))))
+                          ;; an entry with a UID the state does not know, its file shared with another machine
+                          ((null a) (if uid (push entry unknown) (send-new entry nil)))
+                          ;; an entry unchanged since it last agreed with its event: nothing to send
+                          ((eql (agreed-hash a) (string-hash (entry-text entry))))
+                          (t
+                           (let* ((hash (string-hash (entry-text entry)))
+                                  (was (agreed-calendar directory a))
+                                  (now-components (said entry :agreed was)))
+                             (cond
+                               ;; an entry saying no event at all sends nothing: the calendar's stands
+                               ((null now-components))
+                               ((same-events-p now-components (and was (calendar-events was)))
+                                (setf (agreed-hash a) hash (calendar-pass-kept pass) t))
+                               ((gethash (agreed-url a) changed-urls)
+                                (setf (gethash uid conflicts) (entry-text entry)))
+                               (t
+                                (let ((text (icalendar-write (components-calendar now-components was))))
+                                  (multiple-value-bind (outcome etag)
+                                      (put-event account (agreed-url a) text (agreed-etag a))
+                                    (case outcome
+                                      (:done (keep (agreed-url a) etag text uid hash)
+                                       (incf (calendar-pass-sent pass)))
+                                      (:changed (setf (gethash uid conflicts) (entry-text entry))
+                                       (setf (gethash (agreed-url a) changed-urls) t))
+                                      (t (refused entry "the change of" etag)))))))))))))
+                  ;; what changed there, fetched and written as entries here, in the background
+                  (dolist (event (fetch-events account calendar
+                                               (loop for url being the hash-keys of changed-urls collect url)))
+                    (job-check-stop)
+                    (destructuring-bind (event-url etag text) event
+                      (let ((read (ignore-errors (first (icalendar-read text)))))
+                        ;; the event, and the entry's other times it holds
+                        (multiple-value-bind (members others) (and read (entry-groups read))
+                          (when members
+                            (let* ((uid (or (ical-value-of (first members) "UID") ""))
+                                   (mine (gethash uid conflicts))
+                                   (entry (and section (entry-of-uid section uid))))
+                              ;; a conflict where both now say the same is none
+                              (when (and mine entry
+                                         (same-events-p (said entry :agreed read) (calendar-events read)))
+                                (setf mine nil))
+                              (keep event-url etag text uid)
+                              (push (list uid
+                                          (event-entry members read :level 2 :zone zone :now now :others others)
+                                          mine)
+                                    (calendar-pass-incoming pass))
+                              (incf (calendar-pass-fetched pass))))))))
+                  ;; known on no server fetched from, sent as new; else the fetched event is written into it
+                  (dolist (entry (nreverse unknown))
+                    (job-check-stop)
+                    (let ((uid (entry-property entry *uid-property*)))
+                      (unless (gethash uid by-uid) (send-new entry uid))))
+                  ;; deleted there, or moved there to another address, where it was fetched from
+                  (setf incoming (uid-table (calendar-pass-incoming pass) #'first))
+                  (dolist (gone-url gone)
+                    (let ((a (gethash gone-url by-url)))
+                      (when a
+                        (unless (gethash (agreed-uid a) incoming)
+                          (push (agreed-uid a) (calendar-pass-gone pass)))
+                        (forget gone-url))))
+                  (setf token-after new-token
+                        ;; the rest of what changed there is fetched next time, whatever the ctag says
+                        ctag-after (and (not cut) (getf calendar :ctag))
+                        (calendar-pass-whole pass) t)))
+            ;; however the pass ended, what the server took and gave until then is agreed
+            (setf (calendar-pass-token pass) token-after
+                  (calendar-pass-ctag pass) ctag-after
+                  (calendar-pass-kept pass) (or (calendar-pass-kept pass) (not (equal token-after token))
+                                                (not (equal ctag ctag-after)))
+                  (calendar-pass-events pass) (loop for a being the hash-values of by-url collect a)
+                  ;; deleted here: agreed, but no entry, nothing coming to make one and not just sent from an
+                  ;; entry whose UID is still to be written in
+                  (calendar-pass-missing pass)
+                  (let ((incoming (uid-table (calendar-pass-incoming pass) #'first))
+                        (new (uid-table (calendar-pass-new-uids pass) #'third)))
                     (count-if (lambda (a) (and section (not (entry-of-uid section (agreed-uid a)))
-                                               (not (find (agreed-uid a)
-                                                          (calendar-pass-incoming pass)
-                                                          :key #'first
-                                                          :test #'equal))
-                                               (not (find (agreed-uid a)
-                                                          (calendar-pass-new-uids pass)
-                                                          :key #'second
-                                                          :test #'equal))))
+                                               (not (gethash (agreed-uid a) incoming))
+                                               (not (gethash (agreed-uid a) new))))
                               (calendar-pass-events pass))))))))))
 
 ;;; Written into the file
@@ -566,7 +639,7 @@ read once (*VTIMEZONES-READ*)."
           "* ~a~%:PROPERTIES:~%:~a: ~a~%:END:~%"
           (heading-words (calendar-pass-name pass))
           *calendar-property*
-          (agenda-guarded (field (calendar-pass-url pass)))))
+          (property-words (calendar-pass-url pass))))
 
 (defun on-new-line (text at)
   "A line break when the place AT of TEXT is not at a line's start, else nothing."
@@ -617,14 +690,21 @@ The entries' texts are made by the sync; here they are only put in place."
                 (let ((line (entry-heading-line entry)))
                   (edit (agenda-entry-get entry :position) (+ (agenda-entry-get entry :position) (length line))
                         (heading-tagged line *removed-tag*))))))
-          (dolist (new (calendar-pass-new-uids pass))
-            (destructuring-bind (heading uid) new
-              (let ((entry (and section (find-if (lambda (e) (and (null (entry-property e *uid-property*))
-                                                                   (string= (entry-heading-line e) heading)))
-                                                 (getf section :events)))))
-                (when entry
-                  (edit (agenda-entry-get entry :position) (agenda-entry-get entry :end)
-                        (with-uid (entry-text entry) uid))))))
+          ;; each new entry found once: by its first line and its text, else the first of that line not yet found
+          (let ((without-uid (make-hash-table :test 'equal)))
+            (when (and section (calendar-pass-new-uids pass))
+              (dolist (e (reverse (getf section :events)))
+                (unless (entry-property e *uid-property*)
+                  (push e (gethash (entry-heading-line e) without-uid)))))
+            (dolist (new (reverse (calendar-pass-new-uids pass)))
+              (destructuring-bind (heading hash uid) new
+                (let* ((candidates (gethash heading without-uid))
+                       (entry (or (find hash candidates :key (lambda (e) (string-hash (entry-text e))))
+                                  (first candidates))))
+                  (when entry
+                    (setf (gethash heading without-uid) (remove entry candidates :count 1))
+                    (edit (agenda-entry-get entry :position) (agenda-entry-get entry :end)
+                          (with-uid (entry-text entry) uid)))))))
           (when added
             (let ((events (format nil "~{~a~}" (nreverse added))))
               (if section
@@ -648,24 +728,88 @@ The entries' texts are made by the sync; here they are only put in place."
 
 ;;; Subscriptions
 
+(defparameter *subscription-minutes* 60
+  "How often a sync on its own asks for each subscription at most, in minutes:
+a calendar of holidays changes a few times a year. A sync asked for asks for
+each.")
+
+(defvar *subscriptions-asked* (make-hash-table :test 'equal :synchronized t)
+  "When each subscription was last asked for while Tuatara runs, a universal
+time, by its address.")
+
+(defun subscription-due-p (subscription &optional (now (get-universal-time)))
+  "True when a sync on its own asks for SUBSCRIPTION, a plist of
+*CALDAV-SUBSCRIPTIONS*: never asked for while Tuatara runs, or not for
+*SUBSCRIPTION-MINUTES*."
+  (let ((asked (gethash (getf subscription :url) *subscriptions-asked*)))
+    (or (null asked) (>= (- now asked) (* 60 *subscription-minutes*)))))
+
+(defun subscription-answer-path (subscription)
+  "The file beside SUBSCRIPTION's Org file that keeps what its server said of
+the copy written there."
+  (path-join (private-cache-directory "caldav/subscriptions/")
+             (format nil "~a.answer" (safe-name (getf subscription :name)))))
+
+(defun subscription-answer (subscription)
+  "What SUBSCRIPTION's server said of the copy written in its Org file, a plist:
+:ETAG, its entity tag, :MODIFIED, when it last changed, as the server wrote
+them, and :COUNT, how many events it holds. NIL when nothing is kept of it
+at its address, or its Org file is not there."
+  (let ((text (ignore-errors (file-text (subscription-answer-path subscription) :limit 4096))))
+    (when (and text (ignore-errors (path-kind (subscription-path subscription))))
+      (let ((answer '()))
+        (dolist (line (uiop:split-string text :separator (string #\Newline)))
+          (let ((tab (position #\Tab line)))
+            (when tab
+              (let ((key (subseq line 0 tab)) (value (subseq line (1+ tab))))
+                (cond ((string= key "url") (setf (getf answer :url) value))
+                      ((string= key "etag") (setf (getf answer :etag) value))
+                      ((string= key "modified") (setf (getf answer :modified) value))
+                      ((string= key "count") (setf (getf answer :count) (parse-integer value :junk-allowed t))))))))
+        (and (equal (getf answer :url) (field (getf subscription :url))) (getf answer :count) answer)))))
+
+(defun subscription-answer-text (subscription etag modified count)
+  "The text of SUBSCRIPTION-ANSWER-PATH for SUBSCRIPTION whose server gave the
+entity tag ETAG and the time of its last change MODIFIED (or NIL), holding
+COUNT events."
+  (with-output-to-string (out)
+    (loop for (key value) on (list "url" (getf subscription :url) "etag" etag "modified" modified "count" count)
+            by #'cddr
+          when value do (format out "~a~c~a~%" key #\Tab (field (princ-to-string value))))))
+
 (defun fetch-subscription (subscription &key (zone (system-time-zone)) (now (get-universal-time)))
   "Fetch SUBSCRIPTION, a calendar file at an address, and write it as its Org
-file in the cache (SUBSCRIPTION-PATH), made again each time; how many events it
-holds."
-  (multiple-value-bind (status headers text) (request '() "GET" (getf subscription :url))
-    (declare (ignore headers))
-    (unless (ok-status-p status) (caldav-fail "~a answered ~a" (getf subscription :url) status))
-    (let* ((count 0)
-           (entries (with-output-to-string (out)
-                     (dolist (c (icalendar-read text))
-                       (multiple-value-bind (written n) (calendar-entries c :level 2 :zone zone :now now)
-                         (write-string written out)
-                         (incf count n))))))
-      (replace-file (subscription-path subscription)
-                    (format nil
-                            "#+title: ~a~%~
-                             # Made by caldav from ~a: written again at each sync, so changed here only until then.~%~
-                             * ~a~%~a"
-                            (heading-words (getf subscription :name)) (field (getf subscription :url))
-                            (heading-words (getf subscription :name)) entries))
-      count)))
+file in the cache (SUBSCRIPTION-PATH); how many events it holds. Its server is
+asked whether it changed since the copy written (If-None-Match,
+If-Modified-Since): unchanged, nothing is fetched or written; changed, its
+file is written only when its text differs."
+  (let* ((kept (subscription-answer subscription))
+         (asked (append (and (getf kept :etag) (list (cons "If-None-Match" (getf kept :etag))))
+                        (and (getf kept :modified) (list (cons "If-Modified-Since" (getf kept :modified)))))))
+    (multiple-value-bind (status headers text) (request '() "GET" (getf subscription :url) :headers asked)
+      (cond
+        ((and kept (eql status 304)) (getf kept :count))
+        ((not (ok-status-p status)) (caldav-fail "~a answered ~a" (getf subscription :url) status))
+        (t
+         (let* ((count 0)
+                ;; the calendars of one file share one bound on the steps their rules take
+                (entries (with-steps-together
+                           (with-output-to-string (out)
+                             (dolist (c (icalendar-read text))
+                               (multiple-value-bind (written n) (calendar-entries c :level 2 :zone zone :now now)
+                                 (write-string written out)
+                                 (incf count n))))))
+                (path (subscription-path subscription))
+                (org (format nil
+                             "#+title: ~a~%~
+                              # Made by caldav from ~a: written again when it changes, so changed here only until ~
+                              then.~%* ~a~%~a"
+                             (heading-words (getf subscription :name)) (field (getf subscription :url))
+                             (heading-words (getf subscription :name)) entries))
+                (answer (subscription-answer-text subscription (cdr (assoc "etag" headers :test #'string=))
+                                                  (cdr (assoc "last-modified" headers :test #'string=)) count)))
+           (unless (equal org (ignore-errors (file-text path :limit (* 4 *icalendar-largest*))))
+             (replace-file path org))
+           (unless (equal answer (ignore-errors (file-text (subscription-answer-path subscription) :limit 4096)))
+             (replace-file (subscription-answer-path subscription) answer))
+           count))))))

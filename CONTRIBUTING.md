@@ -1,8 +1,8 @@
 # Contributing to caldav
 
 caldav is a package of the Tuatara project's own: its maintainers write it, keep
-it working, and decide what is added. It takes no pull requests; Tuatara's
-approved contributors work on the editor itself (see its
+it working, and decide what is added. It takes no pull requests from outside;
+Tuatara's approved contributors work on the editor itself (see its
 [CONTRIBUTING.md](https://github.com/Tuatara-Editor/tuatara/blob/main/CONTRIBUTING.md)).
 
 ## What is welcome
@@ -10,16 +10,15 @@ approved contributors work on the editor itself (see its
 - **A bug report**: open an issue, saying what happened, and how to make it
   happen again. Never attach a file you are not free to share: a small made-up
   one that shows the same is enough.
-- **An idea** for caldav, or for a new package: open an issue
-  that says what you want to do and how you do it today. If the project
-  takes the idea up, its maintainers write it; an idea is not a promise
-  that it will be.
+- **An idea** for caldav, or for a new package: open an issue that says what
+  you want to do and how you do it today. If the project takes the idea up,
+  its maintainers write it; an idea is not a promise that it will be.
 
 ## A package of your own
 
 Write it in a repository of your own and keep it there: you look after it,
 take its issues and answer its users. Tuatara loads it from there as it
-loads this one, after asking the user, its source offered to read:
+loads this one, after asking you, its source offered to read:
 
 ```lisp
 (package-source "kahikatea" "https://example.org/you/kahikatea")
@@ -29,9 +28,9 @@ loads this one, after asking the user, its source offered to read:
 Tuatara's
 [HACKING.org](https://github.com/Tuatara-Editor/tuatara/blob/main/HACKING.org)
 says how a package is laid out and tested, and which of Tuatara's names it
-may use: those Tuatara's API exports
-(`lisp/api.lisp`), which are what the project keeps stable for packages. If
-your package needs something the API lacks, ask for it in an issue on
+may use: those Tuatara's API exports (`lisp/api.lisp`), which are what the
+project keeps stable for packages. If your package needs something the API
+lacks, ask for it in an issue on
 [tuatara](https://github.com/Tuatara-Editor/tuatara/issues).
 
 ## For the maintainers
@@ -43,9 +42,9 @@ A change needs:
 - **Its tests.** A fix, or two ways of doing one thing merged into one, comes
   with a test that fails on the code before the change and passes after it.
   A fix for slowness measures what it fixes.
-- **Its documentation.** Every definition has a docstring that a user reads in
-  the help; README.md is updated where the change
-  makes it wrong.
+- **Its documentation.** Every definition has a docstring that a person using
+  Tuatara reads in the help; the manual (`doc/manual/`) and README.md are
+  updated in the same change where it makes them wrong.
 - **Tuatara's conventions**, in its
   [HACKING.org](https://github.com/Tuatara-Editor/tuatara/blob/main/HACKING.org):
   one way for each kind of thing, nothing slow on the editor's thread, no

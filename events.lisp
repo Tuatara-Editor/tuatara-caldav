@@ -7,11 +7,22 @@
 ;;;; cancelled or moved. Times Org cannot say are written out one by one
 ;;;; within the days kept, the rule kept in the RRULE property, and are never
 ;;;; sent back. Times are on the system's clock. Words from a calendar are
-;;;; untrusted: a title stays one line kept from markup, a description stays
-;;;; inside its block, and neither becomes a heading, a link, a timestamp or
-;;;; a note the agenda reads.
+;;;; untrusted: a title, a place and a UID stay one line kept from markup, a
+;;;; description stays inside its block, and none becomes a heading, a link,
+;;;; a timestamp or a note the agenda reads.
 
 (in-package #:caldav)
+
+(define-condition entry-error (error)
+  ((text :initarg :text :reader entry-error-text))
+  (:report (lambda (condition stream) (write-string (entry-error-text condition) stream)))
+  (:documentation "An entry that says no event a calendar can take: why, in words."))
+
+(setf (documentation 'entry-error-text 'function) "Why an entry says no event a calendar can take, in words.")
+
+(defun entry-fail (text)
+  "Signal an ENTRY-ERROR saying TEXT."
+  (error 'entry-error :text text))
 
 (defparameter *uid-property* "UID"
   "The property of an entry that holds the unique identifier (UID) of its event.")
@@ -79,6 +90,12 @@ and after the hyphen in front of State in a note."
       (cl-ppcre:regex-replace-all *unguard-scanner* text "\\1")
       text))
 
+(defun property-words (text)
+  "TEXT, words from a calendar, as an entry's property writes them: one line
+kept from markup (ORG-SAFE-LINE) and marked where the agenda would read more
+than words (AGENDA-GUARDED). ENTRY-PROPERTY reads them back."
+  (agenda-guarded (org-safe-line (one-line text))))
+
 (defun heading-words (summary)
   "SUMMARY, an event's title, as an entry's heading writes it: one line kept
 from markup (ORG-SAFE-LINE), a mark before a first word Org could read as a
@@ -105,16 +122,19 @@ read more than words (AGENDA-GUARDED)."
             *description-name*
             (org-escape-block (agenda-guarded text)))))
 
+(defparameter *description-block-scanner*
+  (cl-ppcre:create-scanner
+   (format nil
+           "(?ims)^[ \\t]*#\\+name:[ \\t]*~a[ \\t]*\\n~
+            [ \\t]*#\\+begin_example[^\\n]*\\n(.*?)^[ \\t]*#\\+end_example"
+           *description-name*))
+  "An entry's description block, its text the first register, made ready once.")
+
 (defun block-description (text start end)
   "The description of the entry in TEXT from START below END, from its block
 named *DESCRIPTION-NAME*, as DESCRIPTION-BLOCK wrote it from; NIL when it has none."
   (multiple-value-bind (match groups)
-      (cl-ppcre:scan-to-strings
-       (format nil
-               "(?ims)^[ \\t]*#\\+name:[ \\t]*~a[ \\t]*\\n~
-                [ \\t]*#\\+begin_example[^\\n]*\\n(.*?)^[ \\t]*#\\+end_example"
-               *description-name*)
-       text :start start :end end)
+      (cl-ppcre:scan-to-strings *description-block-scanner* text :start start :end end)
     (when match
       (agenda-unguarded (string-right-trim '(#\Newline) (org-unescape-block (aref groups 0)))))))
 
@@ -230,8 +250,13 @@ says it."
                                   t))))))
             (:weekly
              (when (and (null month-day) (null by-month))
-               (let ((days (if by-day (plain-days) (list (weekday start-day)))))
-                 (flet ((first-on (d) (+ start-day (mod (- d (weekday start-day)) 7))))
+               (let ((days (if by-day (plain-days) (list (weekday start-day))))
+                     ;; the first day of the rule's first week, the week of START-DAY beginning on its week start
+                     (week (- start-day (mod (- (weekday start-day) (ical-recur-week-start recur)) 7))))
+                 (flet ((first-on (d)
+                          ;; weekday D's first day: in the first week, or INTERVAL weeks on when that is before
+                          (let ((day (+ week (mod (- d (ical-recur-week-start recur)) 7))))
+                            (if (< day start-day) (+ day (* 7 interval)) day))))
                    (cond ((null days) nil)
                          ((null (rest days)) (values (cyclic (* 7 interval) (first-on (first days))) t))
                          ((= interval 1)
@@ -266,9 +291,14 @@ says it."
 time START-LOCAL, on ZONE's clock, by its UNTIL or COUNT; NIL when it has
 neither, or more times than are worked out."
   (cond ((ical-recur-until recur)
-         (let ((until (ical-recur-until recur)))
-           (floor (if (or whole-day (ical-time-date-p until)) (ical-local until) (local-in until zone zones zone))
-                  86400)))
+         (let* ((until (ical-recur-until recur))
+                (local (if (or whole-day (ical-time-date-p until))
+                           (ical-local until)
+                           (local-in until zone zones zone))))
+           ;; an end earlier in its day than the times of the rule: its last time is the day before
+           (if (and (not whole-day) (not (ical-time-date-p until)) (< (mod local 86400) (mod start-local 86400)))
+               (1- (floor local 86400))
+               (floor local 86400))))
         ((ical-recur-count recur)
          (when (<= (ical-recur-count recur) *icalendar-most-occurrences*)
            (let ((times (recur-expand recur start-local start-local (+ start-local (* 86400 366 400))
@@ -276,14 +306,38 @@ neither, or more times than are worked out."
              (and times (= (length times) (ical-recur-count recur))
                   (floor (car (last times)) 86400)))))))
 
+(defun added-times (component)
+  "The times COMPONENT's added dates (RDATE) give, in the order written, each
+\(START . END) of ICAL-TIMEs, END NIL unless a period (VALUE=PERIOD) gives it
+by its end or its length."
+  (loop for p in (ical-properties-of component "RDATE")
+        for tzid = (ical-parameter-of p "TZID")
+        nconc (loop for part in (uiop:split-string (ical-property-value p) :separator ",")
+                    for slash = (position #\/ part)
+                    for start = (read-ical-time (subseq part 0 slash) tzid)
+                    when start
+                      collect (cons start
+                                    (and slash
+                                         (let ((after (subseq part (1+ slash))))
+                                           (or (read-ical-time after tzid)
+                                               (multiple-value-bind (days seconds) (read-ical-duration after)
+                                                 (and days
+                                                      (let ((local (+ (ical-local start) (* 86400 days) seconds)))
+                                                        (make-ical-time (floor local 86400)
+                                                                        (and (not (ical-time-date-p start))
+                                                                             (mod local 86400))
+                                                                        (ical-time-zone start))))))))))))
+
 (defun org-times-of (master changes zones zone now)
   "The times of MASTER, an event, and CHANGES, the components changing its
 occurrences, as Org says them on ZONE's clock: a list of timestamps' texts
 and a list of the notes of times cancelled and moved, noted at the universal
-time NOW; NIL when Org cannot say them."
+time NOW; NIL when Org cannot say them. The first timestamp says the event's
+first time and its rule; each time its added dates (RDATE) give is one more
+timestamp, left out when cancelled and where a change moves it when moved."
   (multiple-value-bind (start end whole-day start-time) (event-span master zones zone)
     (when start
-      (let* ((rules (ical-properties-of master "RRULE"))
+      (let* ((rules (rule-properties master))
              (recur (and rules (read-ical-recur (ical-property-value (first rules)) (ical-time-zone start-time))))
              (local (if whole-day (* 86400 start) start))
              (start-day (floor local 86400))
@@ -291,55 +345,97 @@ time NOW; NIL when Org cannot say them."
              (own-clock (or whole-day (null (ical-time-zone start-time))
                             (equal (ical-time-zone start-time) (time-zone-name zone))
                             (and (stringp (ical-time-zone start-time))
-                                 (eq (funcall zones (ical-time-zone start-time)) zone)))))
-        (cond ((and (null rules) (null (ical-property-of master "RDATE")) (null changes))
-               (list (list (local-timestamp start :end end :whole-day whole-day)) '()))
-              ((or (rest rules) (null recur) (ical-property-of master "RDATE") (not one-day) (not own-clock))
-               nil)
-              (t
-               (let ((notes '()))
-                 (flet ((occurrence-of (time)
-                          (occurrence-of-local (if whole-day (ical-local time) (local-in time zone zones zone))
-                                               whole-day)))
-                   (dolist (p (ical-properties-of master "EXDATE"))
-                     (dolist (time (ical-property-times p))
-                       (push (org-occurrence-note :cancelled (occurrence-of time) nil now) notes)))
-                   (dolist (c changes)
-                     (let* ((id (ical-property-time (ical-property-of c "RECURRENCE-ID")))
-                            (from (and id (occurrence-of id))))
-                       (when from
-                         (if (string-equal (or (ical-value-of c "STATUS") "") "CANCELLED")
-                             (push (org-occurrence-note :cancelled from nil now) notes)
-                             (multiple-value-bind (moved-start moved-end moved-whole) (event-span c zones zone)
-                               (declare (ignore moved-end))
-                               (let ((to (and moved-start
-                                              (occurrence-of-local (if moved-whole (* 86400 moved-start) moved-start)
-                                                                   moved-whole))))
-                                 (when (and to (not (equal to from)))
-                                   (push (org-occurrence-note :moved from to now) notes)))))))))
-                 ;; more times cancelled or moved than are written out: its times written out instead
-                 (when (> (length notes) *most-times-written*)
-                   (return-from org-times-of nil))
-                 (let ((repeat (repeat-of recur start-day)))
-                   (if repeat
-                       (list (list (local-timestamp start :end end :whole-day whole-day :repeat repeat))
-                             (nreverse notes))
-                       (let ((last (rule-last-day recur local whole-day zones zone)))
-                         (multiple-value-bind (form from-start) (rule-form recur start-day last)
-                           (when (and form
-                                      (or last (and (null (ical-recur-count recur)) (null (ical-recur-until recur)))))
-                             (let* ((time (and (not whole-day)
-                                               (org-ts-time-text (org-read-ts (local-timestamp start :end end)))))
-                                    (text (if (or last (not from-start))
-                                              (repeat-rule-text form
-                                                                time
-                                                                start-day
-                                                                (or last (repeat-open-end start-day)))
-                                              (repeat-rule-text form time)))
-                                    (rule (org-read-rule text)))
-                               ;; the form must take the event's first day, or it says other days than the event's
-                               (when (and rule (eql (org-rule-next rule start-day) start-day))
-                                 (list (list text) (nreverse notes))))))))))))))))
+                                 (eq (funcall zones (ical-time-zone start-time)) zone))))
+             (local-of (lambda (time) (local-in time zone zones zone)))
+             (excluded (let ((table (make-hash-table)))
+                         (dolist (p (ical-properties-of master "EXDATE") table)
+                           (dolist (time (ical-property-times p))
+                             (setf (gethash (funcall local-of time) table) t)))))
+             (changed (let ((table (make-hash-table)))
+                        (dolist (c changes table)
+                          (let ((id (ical-property-time (ical-property-of c "RECURRENCE-ID"))))
+                            (when id (setf (gethash (funcall local-of id) table) c))))))
+             (added (added-times master))
+             ;; the times added dates give, whose cancelling and moving their own timestamps say
+             (taken (make-hash-table)))
+        (when (> (length added) *most-times-written*)
+          (return-from org-times-of nil))
+        (labels ((cancelled-p (c) (string-equal (or (ical-value-of c "STATUS") "") "CANCELLED"))
+                 (time-stamp (own &optional time-end)
+                   ;; the timestamp of the time at OWN, a local time: as a change of it says, none when it is
+                   ;; cancelled, else lasting to TIME-END, an ICAL-TIME, or as long as the event
+                   (let ((c (gethash own changed)))
+                     (cond ((gethash own excluded) nil)
+                           ((and c (cancelled-p c)) nil)
+                           (c (multiple-value-bind (s e w) (event-span c zones zone)
+                                (and s (local-timestamp s :end e :whole-day w))))
+                           (whole-day
+                            (let ((day (floor own 86400)))
+                              (local-timestamp day :end (if time-end
+                                                            (max (1+ day) (floor (funcall local-of time-end) 86400))
+                                                            (+ day (- end start)))
+                                               :whole-day t)))
+                           (t (local-timestamp own :end (if time-end
+                                                            (funcall local-of time-end)
+                                                            (+ own (- end start)))))))))
+          (let ((added-stamps (loop for (time . time-end) in added
+                                    for own = (funcall local-of time)
+                                    do (setf (gethash own taken) t)
+                                    collect (time-stamp own time-end))))
+            (cond ((null rules)
+                   ;; its one time, as a change of it says, and its added times
+                   (let ((stamps (remove nil (cons (time-stamp (funcall local-of start-time)) added-stamps))))
+                     (and stamps (list stamps '()))))
+                  ((or (rest rules) (null recur) (not one-day) (not own-clock))
+                   nil)
+                  (t
+                   (let ((notes '()))
+                     (flet ((occurrence-of (time)
+                              (occurrence-of-local (if whole-day (ical-local time) (local-in time zone zones zone))
+                                                   whole-day)))
+                       (dolist (p (ical-properties-of master "EXDATE"))
+                         (dolist (time (ical-property-times p))
+                           (unless (gethash (funcall local-of time) taken)
+                             (push (org-occurrence-note :cancelled (occurrence-of time) nil now) notes))))
+                       (dolist (c changes)
+                         (let* ((id (ical-property-time (ical-property-of c "RECURRENCE-ID")))
+                                (from (and id (not (gethash (funcall local-of id) taken)) (occurrence-of id))))
+                           (when from
+                             (if (string-equal (or (ical-value-of c "STATUS") "") "CANCELLED")
+                                 (push (org-occurrence-note :cancelled from nil now) notes)
+                                 (multiple-value-bind (moved-start moved-end moved-whole) (event-span c zones zone)
+                                   (declare (ignore moved-end))
+                                   (let ((to (and moved-start
+                                                  (occurrence-of-local
+                                                   (if moved-whole (* 86400 moved-start) moved-start)
+                                                   moved-whole))))
+                                     (when (and to (not (equal to from)))
+                                       (push (org-occurrence-note :moved from to now) notes)))))))))
+                     ;; more times cancelled or moved than are written out: its times written out instead
+                     (when (> (length notes) *most-times-written*)
+                       (return-from org-times-of nil))
+                     (let ((repeat (repeat-of recur start-day)))
+                       (if repeat
+                           (list (cons (local-timestamp start :end end :whole-day whole-day :repeat repeat)
+                                       (remove nil added-stamps))
+                                 (nreverse notes))
+                           (let ((last (rule-last-day recur local whole-day zones zone)))
+                             (multiple-value-bind (form from-start) (rule-form recur start-day last)
+                               (when (and form
+                                          (or last
+                                              (and (null (ical-recur-count recur)) (null (ical-recur-until recur)))))
+                                 (let* ((time (and (not whole-day)
+                                                   (org-ts-time-text (org-read-ts (local-timestamp start :end end)))))
+                                        (text (if (or last (not from-start))
+                                                  (repeat-rule-text form
+                                                                    time
+                                                                    start-day
+                                                                    (or last (repeat-open-end start-day)))
+                                                  (repeat-rule-text form time)))
+                                        (rule (org-read-rule text)))
+                                   ;; the form must take the event's first day, or it says other days than the event's
+                                   (when (and rule (eql (org-rule-next rule start-day) start-day))
+                                     (list (cons text (remove nil added-stamps)) (nreverse notes))))))))))))))))))
 
 (defun times-written-out (members zones zone from to)
   "The occurrences of MEMBERS, an event and the components changing it, of a
@@ -349,7 +445,7 @@ FROM below TO, those not cancelled, as timestamps' texts on ZONE's clock,
   (let (;; a rule of hours, minutes or seconds would be a timestamp each: its first time alone
         (most (if (some (lambda (p) (let ((r (read-ical-recur (ical-property-value p))))
                                       (and r (member (ical-recur-freq r) '(:hourly :minutely :secondly)))))
-                        (ical-properties-of (first members) "RRULE"))
+                        (rule-properties (first members)))
                   1
                   *most-times-written*)))
     (loop for o in (icalendar-occurrences (make-ical-component "VCALENDAR" '() members)
@@ -367,17 +463,34 @@ FROM below TO, those not cancelled, as timestamps' texts on ZONE's clock,
 
 ;;; Events written as entries
 
+(defun entry-groups (calendar &optional uid)
+  "The groups (UID-GROUPS) of CALENDAR, one event's calendar file, that one
+entry says, as two values: the group of unique identifier (UID) UID, or the
+first group when UID is NIL, and the groups of the entry's other times as
+an older caldav wrote them, an event each, whose UIDs are that UID, a hyphen
+and the day (UID-20261124). NIL when it has no such group."
+  (let* ((groups (uid-groups calendar))
+         (main (if uid (group-of-uid calendar uid groups) (first groups)))
+         (prefix (and main (concatenate 'string (or (ical-value-of (first main) "UID") "") "-"))))
+    (values main
+            (and prefix
+                 (remove-if-not (lambda (g) (and (not (eq g main))
+                                                 (uiop:string-prefix-p prefix (or (ical-value-of (first g) "UID") ""))))
+                                groups)))))
+
 (defun event-entry (members calendar &key (level 2) (zone (system-time-zone)) (now (get-universal-time))
                                           (from (- now (* 86400 *days-written-before*)))
                                           (to (+ now (* 86400 *days-written-after*)))
-                                          (zones (calendar-zones calendar)))
+                                          (zones (calendar-zones calendar))
+                                          others)
   "The Org entry, a heading of LEVEL stars and its text, for MEMBERS, an event
 or a task of CALENDAR and the components changing its occurrences
-\(UID-GROUPS), on ZONE's clock. Times Org cannot say are written out from
-the universal time FROM below TO, its rules held to the periods of
-WITH-PERIODS-TOGETHER; notes are noted at NOW. ZONES is CALENDAR's time
-zones (CALENDAR-ZONES), given when they are known already."
-  (with-periods-together
+\(UID-GROUPS), on ZONE's clock. OTHERS are the groups of the entry's other
+times (ENTRY-GROUPS), each written after its own. Times Org cannot say are
+written out from the universal time FROM below TO, its rules held to the
+steps of WITH-STEPS-TOGETHER; notes are noted at NOW. ZONES is CALENDAR's
+time zones (CALENDAR-ZONES), given when they are known already."
+  (with-steps-together
     (let* ((master (or (find-if-not (lambda (c) (ical-property-of c "RECURRENCE-ID")) members) (first members)))
            (changes (remove master members))
            (task (string-equal (ical-component-name master) "VTODO"))
@@ -397,7 +510,11 @@ zones (CALENDAR-ZONES), given when they are known already."
            (uid (ical-value-of master "UID"))
            (times (and (not task) (org-times-of master changes zones zone now)))
            (written-out (and (not task) (null times)
-                             (times-written-out members zones zone from to))))
+                             (times-written-out members zones zone from to)))
+           (other-times (and (not task)
+                             (loop for group in others
+                                   append (or (first (org-times-of (first group) (rest group) zones zone now))
+                                              (times-written-out group zones zone from to))))))
       (with-output-to-string (out)
         (format out "~a ~a~a~@[ :~{~a~^:~}:~]~%"
                 (make-string level :initial-element #\*) (cond ((not task) "") (done "DONE ") (t "TODO "))
@@ -422,17 +539,17 @@ zones (CALENDAR-ZONES), given when they are known already."
                                           (and deadline (format nil "DEADLINE: ~a" deadline))
                                           (and scheduled (format nil "SCHEDULED: ~a" scheduled)))))))))
         (format out ":PROPERTIES:~%")
-        (when uid (format out ":~a: ~a~%" *uid-property* (agenda-guarded (one-line uid))))
-        (when location (format out ":LOCATION: ~a~%" (agenda-guarded location)))
+        (when uid (format out ":~a: ~a~%" *uid-property* (property-words uid)))
+        (when location (format out ":LOCATION: ~a~%" (property-words location)))
         (when written-out
           (format out ":~a: ~{~a~^ ~}~%" *rule-property*
-                  (or (loop for p in (ical-properties-of master "RRULE")
-                            collect (agenda-guarded (one-line (ical-property-value p))))
+                  (or (loop for p in (rule-properties master)
+                            collect (property-words (ical-property-value p)))
                       (list "RDATE"))))
         (format out ":END:~%")
         (when (second times)
           (format out ":LOGBOOK:~%~{~a~%~}:END:~%" (second times)))
-        (dolist (stamp (or (first times) written-out)) (format out "~a~%" stamp))
+        (dolist (stamp (append (or (first times) written-out) other-times)) (format out "~a~%" stamp))
         (when (and description (plusp (length (string-trim '(#\Space #\Newline #\Return) description))))
           (write-string (description-block description) out))))))
 
@@ -442,7 +559,7 @@ each a heading of LEVEL stars, as EVENT-ENTRY writes them with ZONE, NOW, FROM
 and TO; how many as a second value."
   (declare (ignore level zone now from to))
   (let ((groups (uid-groups calendar)) (zones (calendar-zones calendar)))
-    (with-periods-together
+    (with-steps-together
       (values (format nil "~{~a~}"
                       (loop for members in groups
                             collect (apply #'event-entry members calendar :zones zones arguments)))
@@ -472,6 +589,23 @@ else in Coordinated Universal Time (UTC)."
      (* 3600 (or (org-ts-get ts :hour) 0))
      (* 60 (or (org-ts-get ts :minute) 0))))
 
+(defun range-end (day end-hour end-minute next-day)
+  "The local time a time range written after a start on the day number DAY
+ends at: END-HOUR and END-MINUTE of that day, or of the next with NEXT-DAY
+\(22:00-06:00); NIL when END-HOUR is NIL."
+  (and end-hour (+ (* 86400 (if next-day (1+ day) day)) (* 3600 end-hour) (* 60 (or end-minute 0)))))
+
+(defun start-end-properties (start end zone &key date)
+  "The start (DTSTART) and end (DTEND) of a time from START to END, two
+properties: with DATE, START and END are day numbers, END the last day,
+written as dates, the end the day after the last; else local times on ZONE's
+clock, the end left out unless it is after START."
+  (if date
+      (list (ical-time-property "DTSTART" (make-ical-time start))
+            (ical-time-property "DTEND" (make-ical-time (1+ (max start end)))))
+      (list* (ical-time-property "DTSTART" (local-ical-time start zone))
+             (and end (> end start) (list (ical-time-property "DTEND" (local-ical-time end zone)))))))
+
 (defun timing-of-stamp (text zone)
   "The properties saying the times of TEXT, a timestamp or a range of two, on
 ZONE's clock: start (DTSTART), end (DTEND), and recurrence rule (RRULE) for a
@@ -481,18 +615,14 @@ repeater; NIL when TEXT is none."
       (append
        (if (or (null (org-ts-get ts :hour)) (and until (null (org-ts-get until :hour))))
            (let ((day (org-ts-get ts :day-number)))
-             (list (ical-time-property "DTSTART" (make-ical-time day))
-                   (ical-time-property "DTEND"
-                                       (make-ical-time (1+ (max day (if until (org-ts-get until :day-number) day)))))))
-           (let* ((start (ts-local ts))
-                  (end (cond (until (ts-local until))
-                             ((org-ts-get ts :end-hour)
-                              (let ((end (+ (* 86400 (org-ts-get ts :day-number))
-                                            (* 3600 (org-ts-get ts :end-hour))
-                                            (* 60 (org-ts-get ts :end-minute)))))
-                                (if (< end start) (+ end 86400) end))))))
-             (list* (ical-time-property "DTSTART" (local-ical-time start zone))
-                    (and end (> end start) (list (ical-time-property "DTEND" (local-ical-time end zone)))))))
+             (start-end-properties day (if until (org-ts-get until :day-number) day) zone :date t))
+           (let ((start (ts-local ts)))
+             (start-end-properties start
+                                   (if until
+                                       (ts-local until)
+                                       (range-end (org-ts-get ts :day-number) (org-ts-get ts :end-hour)
+                                                  (org-ts-get ts :end-minute) (org-ts-get ts :ends-next-day)))
+                                   zone)))
        (when (and (org-ts-get ts :repeat-value) (plusp (org-ts-get ts :repeat-value)))
          (list (make-ical-property "RRULE"
                                    (format nil "FREQ=~a~@[;INTERVAL=~d~]"
@@ -537,6 +667,8 @@ gives, or NIL for each; NIL when no rule of recurrence says it."
                                     :by-day (mapcar (lambda (wd) (cons nil wd))
                                                     (sort (copy-list (first (org-rule-get (kind :weekdays) :arguments)))
                                                           #'<)))))
+                ;; a range of days alone: every day of it
+                ((null parts) (and first (make-ical-recur :daily)))
                 ((rest parts) nil)
                 (t
                  (let ((main (first parts)))
@@ -557,19 +689,30 @@ gives, or NIL for each; NIL when no rule of recurrence says it."
                         (if (zerop (mod a 7))
                             (make-ical-recur :weekly :interval (/ a 7))
                             (make-ical-recur :daily :interval a)))
-                       ;; every so many weeks on several days: a cycle of weeks each
+                       ;; every so many weeks on several days: a cycle of weeks each, their first days in
+                       ;; one week of the rule's
                        (:any (let ((cycles (mapcar (lambda (r) (org-rule-get r :arguments)) a)))
                                (when (and (every (lambda (r) (eq (org-rule-get r :kind) :cyclic)) a)
                                           (every (lambda (c) (and (= (first c) (first (first cycles)))
                                                                   (zerop (mod (first c) 7))))
-                                                 cycles))
-                                 (setf first (or first (reduce #'min cycles :key #'second)))
-                                 (make-ical-recur :weekly
-                                                  :interval (/ (first (first cycles)) 7)
-                                                  :by-day (sort (mapcar (lambda (c) (cons nil (weekday (second c))))
-                                                                        cycles)
-                                                                #'<
-                                                                :key #'cdr)))))
+                                                 cycles)
+                                          (< (- (reduce #'max cycles :key #'second)
+                                                (reduce #'min cycles :key #'second))
+                                             7))
+                                 (let* ((earliest (reduce #'min cycles :key #'second))
+                                        (monday (- earliest (mod (- (weekday earliest) 1) 7))))
+                                   (setf first (or first earliest))
+                                   (make-ical-recur :weekly
+                                                    :interval (/ (first (first cycles)) 7)
+                                                    :by-day (sort (mapcar (lambda (c) (cons nil (weekday (second c))))
+                                                                          cycles)
+                                                                  #'<
+                                                                  :key #'cdr)
+                                                    ;; weeks from Monday, as a rule's are, when they serve
+                                                    :week-start (if (some (lambda (c) (>= (second c) (+ monday 7)))
+                                                                          cycles)
+                                                                    (weekday earliest)
+                                                                    1))))))
                        (:date (cond ((and (eq a t) (integerp c) (eq b t))
                                      (make-ical-recur :monthly :by-month-day (list c)))
                                     ((and (eq a t) (integerp c) (integerp b))
@@ -608,22 +751,16 @@ recurrence says it."
             (when first
               (let* ((hour (org-rule-get rule :hour))
                      (start (+ (* 86400 first) (* 3600 (or hour 0)) (* 60 (or (org-rule-get rule :minute) 0))))
-                     (end (and hour (org-rule-get rule :end-hour)
-                               (+ (* 86400 first)
-                                  (* 3600 (org-rule-get rule :end-hour))
-                                  (* 60 (org-rule-get rule :end-minute))))))
+                     (end (and hour (range-end first (org-rule-get rule :end-hour) (org-rule-get rule :end-minute)
+                                               (org-rule-get rule :ends-next-day)))))
                 (when last
                   (setf (ical-recur-until recur)
                         (if hour
                             (universal-ical-time (zone-universal-time zone (+ (* 86400 last) (mod start 86400))))
                             (make-ical-time last))))
                 (append (if hour
-                            (list* (ical-time-property "DTSTART" (local-ical-time start zone))
-                                   (and end
-                                        (> end start)
-                                        (list (ical-time-property "DTEND" (local-ical-time end zone)))))
-                            (list (ical-time-property "DTSTART" (make-ical-time first))
-                                  (ical-time-property "DTEND" (make-ical-time (1+ first)))))
+                            (start-end-properties start end zone)
+                            (start-end-properties first first zone :date t))
                         (list (make-ical-property "RRULE" (ical-recur-text recur))))))))))))
 
 (defun entry-description (entry)
@@ -635,18 +772,9 @@ recurrence says it."
   (and text (string/= "" (string-trim '(#\Space #\Tab #\Newline #\Return) text)) text))
 
 (defun entry-property (entry name)
-  "The value of ENTRY's property NAME, or NIL."
+  "The value of ENTRY's property NAME, as PROPERTY-WORDS wrote it from, or NIL."
   (let ((value (cdr (assoc name (agenda-entry-get entry :properties) :test #'string-equal))))
-    (and value (agenda-unguarded value))))
-
-(defun uid-day (uid text)
-  "The unique identifier (UID) of the event of TEXT, a timestamp of an entry
-whose UID is UID other than its first: UID and the day it says (UID-20261103)."
-  (let ((ts (stamp-ends text)))
-    (if ts
-        (multiple-value-bind (year month day) (day-date (org-ts-get ts :day-number))
-          (format nil "~a-~4,'0d~2,'0d~2,'0d" uid year month day))
-        (format nil "~a-~36r" uid (string-hash text)))))
+    (and value (org-safe-line-words (agenda-unguarded value)))))
 
 (defun occurrence-time (occurrence start zone)
   "OCCURRENCE, (DAY . TIME) as a note says it, as an ICAL-TIME of the kind of
@@ -684,15 +812,15 @@ MANAGED's others after."
 identifier (UID) UID: the one recurring first, those changing it after."
   (and agreed (group-of-uid agreed uid)))
 
-(defun agreed-times-hold-p (members agreed zone stamp cancelled moved)
+(defun agreed-times-hold-p (members agreed zone stamps cancelled moved)
   "True when MEMBERS, an event as agreed with the calendar (of AGREED, its
-calendar (VCALENDAR)), says the same times as an entry with the timestamp STAMP
-and the times CANCELLED and MOVED (ORG-OCCURRENCE-NOTES): as Org would write
-them."
+calendar (VCALENDAR)), says the same times as an entry with the timestamps
+STAMPS, in any order, and the times CANCELLED and MOVED (ORG-OCCURRENCE-NOTES):
+as Org would write them."
   (let* ((master (first members))
          (said (org-times-of master (rest members) (calendar-zones agreed) zone 0)))
     (and said
-         (equal (first said) (list stamp))
+         (equal (sort (copy-list (first said)) #'string<) (sort (copy-list stamps) #'string<))
          (let ((text (format nil "~{~a~%~}" (second said))))
            (multiple-value-bind (c m) (org-occurrence-notes text 0 (length text))
              (and (null (set-exclusive-or c cancelled :test #'equal))
@@ -723,16 +851,18 @@ or with a repeater."
 
 (defun entry-components (entry &key agreed uid (zone (system-time-zone)) (now (get-universal-time)))
   "The events or the task ENTRY, an agenda entry (ORG-AGENDA-FILE-ENTRIES),
-says, on ZONE's clock: a list of components, each event's changes of its
-occurrences after it. Its unique identifier (UID) property names the event of
-its first time; another time is another event, its UID that and the day.
+says, on ZONE's clock: a list of components, the event's changes of its
+occurrences after it. Its unique identifier (UID) property names the event.
+Its first time is the event's start and its rule, and each other time is one
+more of its times (RDATE); an ENTRY-ERROR when another repeats, or has a time
+of day where the first has none or the other way.
 AGREED, a calendar (VCALENDAR) holding the events as the calendar last had
 them, gives what an entry does not say: the properties it keeps, the
 categories as written, and the times of an event whose times the entry does
 not say (written out, or said as the calendar said them). UID, when given, is
 the UID of an entry that has none yet (NEW-UID); time stamp (DTSTAMP) is NOW.
-Its rules are held to the periods of WITH-PERIODS-TOGETHER."
-  (with-periods-together
+Its rules are held to the steps of WITH-STEPS-TOGETHER."
+  (with-steps-together
     (let* ((uid (one-line (or (entry-property entry *uid-property*) uid (new-uid))))
            (cancelled-tag (member *cancelled-tag* (agenda-entry-get entry :local-tags) :test #'string=))
            (stamps (agenda-entry-get entry :stamps))
@@ -763,13 +893,14 @@ Its rules are held to the periods of WITH-PERIODS-TOGETHER."
             (t (multiple-value-bind (cancelled moved)
                    (org-occurrence-notes (agenda-entry-get entry :text) (agenda-entry-get entry :position)
                                          (agenda-entry-get entry :end))
-                 (loop with noted = (find-if #'repeating-p times)
-                       with today = (floor (zone-local-time zone now) 86400)
-                       for text in times
-                       for first = t then nil
-                       nconc (entry-time-components text (if first uid (uid-day uid text)) agreed zone today
-                                                    (and (eq text noted) cancelled) (and (eq text noted) moved)
-                                                    said status-of))))))))
+                 (destructuring-bind (&optional first &rest others) times
+                   (when (some #'repeating-p others)
+                     (entry-fail "only the first of an entry's times may repeat"))
+                   (when first
+                     (let ((repeats (repeating-p first)))
+                       (entry-time-components first uid agreed zone (floor (zone-local-time zone now) 86400)
+                                              (and repeats cancelled) (and repeats moved) said status-of
+                                              others))))))))))
 
 (defun entry-said (entry stamp)
   "A function of a component the calendar kept (or NIL), a kind (:TASK,
@@ -845,16 +976,39 @@ STATUS-OF as ENTRY-COMPONENTS makes them; NIL when AGREED has none."
                                                              (kept-timing kept))))
             (rest members)))))
 
-(defun entry-time-components (text uid agreed zone today cancelled moved said status-of)
-  "The components of the event an entry's timestamp TEXT says, its unique
-identifier (UID) UID: the event, its times from TEXT unless they still hold
-as AGREED kept them, the occurrences CANCELLED left out, and a change of each
-occurrence MOVED, as ORG-OCCURRENCE-NOTES gives them; the rest from SAID and
-STATUS-OF as ENTRY-COMPONENTS makes them. TODAY is the day number a rule's
-times are worked out from. NIL when TEXT says no time."
+(defun added-dates (others start length zone)
+  "The added dates (RDATE) OTHERS, an entry's timestamps other than its first,
+say of its event, first at START, an ICAL-TIME, and lasting LENGTH local
+seconds or NIL, on ZONE's clock: properties, a period (VALUE=PERIOD) for a
+time whose length is not the event's. An ENTRY-ERROR when one has a time of
+day where START has none or the other way, or is of other days than it."
+  (let ((plain '()) (periods '()) (parameters nil))
+    (dolist (text others)
+      (let* ((timing (timing-of-stamp text zone))
+             (time (ical-property-time (find "DTSTART" timing :key #'ical-property-name :test #'string=)))
+             (end (ical-property-time (find "DTEND" timing :key #'ical-property-name :test #'string=)))
+             (own (and end (- (ical-local end) (ical-local time)))))
+        (unless (eq (ical-time-date-p time) (ical-time-date-p start))
+          (entry-fail "each of an entry's times has a time of day, or none does"))
+        (setf parameters (ical-property-parameters (ical-time-property "RDATE" time)))
+        (cond ((eql own length) (push (ical-time-text time) plain))
+              ((ical-time-date-p time) (entry-fail "each of an entry's times is of as many days as its first"))
+              (t (push (format nil "~a/~a" (ical-time-text time) (ical-time-text (or end time))) periods)))))
+    (append (and plain (list (make-ical-property "RDATE" (format nil "~{~a~^,~}" (nreverse plain)) parameters)))
+            (and periods (list (make-ical-property "RDATE" (format nil "~{~a~^,~}" (nreverse periods))
+                                                   (cons (list "VALUE" "PERIOD") parameters)))))))
+
+(defun entry-time-components (text uid agreed zone today cancelled moved said status-of &optional others)
+  "The components of the event an entry's timestamp TEXT says, and OTHERS, its
+other timestamps, its unique identifier (UID) UID: the event, its times from
+TEXT and OTHERS (ADDED-DATES) unless they still hold as AGREED kept them, the
+occurrences CANCELLED left out, and a change of each occurrence MOVED, as
+ORG-OCCURRENCE-NOTES gives them; the rest from SAID and STATUS-OF as
+ENTRY-COMPONENTS makes them. TODAY is the day number a rule's times are
+worked out from. NIL when TEXT says no time."
   (let* ((members (agreed-members agreed uid))
          (kept (first members))
-         (hold (and kept (agreed-times-hold-p members agreed zone text cancelled moved)))
+         (hold (and kept (agreed-times-hold-p members agreed zone (cons text others) cancelled moved)))
          (timing (cond (hold (kept-timing kept))
                        ((org-rule-text-p text)
                         (timing-of-rule text zone today
@@ -867,6 +1021,7 @@ times are worked out from. NIL when TEXT says no time."
         (let* ((start (timing-time "DTSTART"))
                (end (timing-time "DTEND"))
                (length (and start end (- (ical-local end) (ical-local start))))
+               (added (and (not hold) others (added-dates others start length zone)))
                (exdates (and (not hold) cancelled
                              (let ((times (mapcar (lambda (o) (occurrence-time o start zone)) cancelled)))
                                (list (make-ical-property "EXDATE"
@@ -878,7 +1033,7 @@ times are worked out from. NIL when TEXT says no time."
                                                                 (append (list (make-ical-property "UID" uid))
                                                                         (funcall said kept (if hold :same :changed)
                                                                                  (funcall status-of kept))
-                                                                        timing exdates)))))
+                                                                        timing added exdates)))))
           (cons master
                 (if hold
                     (rest members)

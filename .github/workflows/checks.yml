@@ -1,4 +1,11 @@
-# The checks every pull request goes through before it can be merged.
+# The checks every pull request goes through before it can be merged. They run
+# on pull_request_target, with this repository's token, for a pull request
+# from anyone: so they run only the organisation's two shared workflows,
+# pinned by commit, which check out nothing of the pull request and take its
+# author, number and commits only through env:. Move a pin only after reading
+# the diff of those workflows for a checkout, a run: that holds
+# ${{ github.event.pull_request.* }} or ${{ github.head_ref }}, or wider
+# permissions.
 name: Checks
 on:
   pull_request_target:
@@ -6,7 +13,8 @@ on:
 permissions: {}
 jobs:
   author:
-    uses: Tuatara-Editor/.github/.github/workflows/approved-author.yml@bd5ac4348fa292aaab824d2091df238c642f3b9e # main of 2026-11-23
+    # main of 2026-11-23
+    uses: Tuatara-Editor/.github/.github/workflows/approved-author.yml@bd5ac4348fa292aaab824d2091df238c642f3b9e
     with:
       roles: admin maintain write
       note: >-
@@ -18,6 +26,7 @@ jobs:
       pull-requests: write
   sign-off:
     needs: author
-    uses: Tuatara-Editor/.github/.github/workflows/sign-off.yml@bd5ac4348fa292aaab824d2091df238c642f3b9e # main of 2026-11-23
+    # main of 2026-11-23
+    uses: Tuatara-Editor/.github/.github/workflows/sign-off.yml@bd5ac4348fa292aaab824d2091df238c642f3b9e
     permissions:
       pull-requests: read

@@ -631,14 +631,31 @@ end, a note, a checkbox, timestamps and a clock.")
         (rule-of "<%%(or (diary-cyclic 14 11 3 2026) (diary-cyclic 14 11 5 2026)) 09:00>"))
     (is equal '("DTSTART;VALUE=DATE:20261102" "RRULE:FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR")
         (rule-of "<%%(and (diary-block 11 2 2026 1 1 2126) (diary-cyclic 2 11 2 2026) (memq (calendar-day-of-week date) '(1 2 3 4 5)))>")))
-  ;; one with a range of days and a time besides: an event each, the second's UID with its day
-  (let ((events (cs-sent (cs-entry (format nil
-                                           "* Trip~%:PROPERTIES:~%:UID: trip@example.org~%:END:~%<2026-12-01 Tue>--<2026-12-03 Thu>~%<2026-12-10 Thu 08:00>~%")))))
-    (is equal
-        '("UID:trip@example.org" "UID:trip@example.org-20261210")
-        (mapcar (lambda (e) (cs-property-line e "UID")) events))
-    (is equal '("DTSTART;VALUE=DATE:20261201" "DTEND;VALUE=DATE:20261204")
-        (list (cs-property-line (first events) "DTSTART") (cs-property-line (first events) "DTEND")))))
+  ;; two ranges of days: one event, the second range an added date; a range of days and a time besides: none
+  (let ((events (cs-sent (cs-entry (format nil "* Trip~%:PROPERTIES:~%:UID: trip@example.org~%:END:~%~
+                                                <2026-12-01 Tue>--<2026-12-03 Thu>~%~
+                                                <2026-12-10 Thu>--<2026-12-12 Sat>~%")))))
+    (is = 1 (length events))
+    (is equal '("DTSTART;VALUE=DATE:20261201" "DTEND;VALUE=DATE:20261204" "RDATE;VALUE=DATE:20261210")
+        (mapcar (lambda (name) (cs-property-line (first events) name)) '("DTSTART" "DTEND" "RDATE"))))
+  (true (handler-case (cs-sent (cs-entry (format nil "* Trip~%<2026-12-01 Tue>--<2026-12-03 Thu>~%~
+                                                      <2026-12-10 Thu 08:00>~%")))
+          (caldav::entry-error () t))))
+
+(define-test (caldav overnight-times-as-events)
+  ;; a time range that ends before it starts ends on the next day: written by timestamp, by its other times
+  ;; and by rule alike
+  (let ((event (first (cs-sent (cs-entry (format nil "* Night shift~%<2026-11-05 Thu 22:00-06:00>~%~
+                                                      <2026-11-12 Thu 22:00-06:00>~%<2026-11-19 Thu 21:00-07:00>~%"))))))
+    (is equal '("DTSTART;TZID=Europe/Stockholm:20261105T220000" "DTEND;TZID=Europe/Stockholm:20261106T060000")
+        (list (cs-property-line event "DTSTART") (cs-property-line event "DTEND")))
+    (is equal '("RDATE;TZID=Europe/Stockholm:20261112T220000"
+                "RDATE;VALUE=PERIOD;TZID=Europe/Stockholm:20261119T210000/20261120T070000")
+        (mapcar #'caldav::property-line (caldav::ical-properties-of event "RDATE"))))
+  (let ((event (first (cs-sent (cs-entry (format nil "* Night shift~%~
+                                                      <%%(and (diary-block 11 10 2026 1 12 2027) (diary-float t 2 2)) 22:00-06:00>~%"))))))
+    (is equal '("DTSTART;TZID=Europe/Stockholm:20261110T220000" "DTEND;TZID=Europe/Stockholm:20261111T060000")
+        (list (cs-property-line event "DTSTART") (cs-property-line event "DTEND")))))
 
 (define-test (caldav entries-keep-what-calendars-said)
   ;; read from the calendar and sent back unchanged: its times as the calendar wrote them, its other properties kept
@@ -1209,7 +1226,7 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
                           (push (list title words) told)))
     (unwind-protect
          (progn
-           (caldav::sync-work job "")
+           (caldav::sync-work job)
            (is equal '("Home: a simple-error") (caldav::caldav-job-failed job))
            (caldav::job-take-in job)
            (is = 1 (length told))
@@ -1449,18 +1466,24 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
         (when buffer (tuatara.buffer:kill-buffer buffer))
         (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))))
 
-(define-test (caldav new-entry-already-on-the-server-told)
-  ;; an entry with a UID the state does not know, whose event is on the server already, is said refused
+(define-test (caldav new-entry-already-on-the-server-fetched)
+  ;; an entry with a UID the state does not know, as a calendars' file shared with another machine holds, whose
+  ;; event is on the server: not sent, the server's event written into it; one whose event is not there is sent
   (with-cs-state ()
     (let* ((server (make-cs-server))
            (url "https://cal.example.org/kiwi/home/")
            (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: ~a~%:END:~%** Walk~%:PROPERTIES:~%~
-                              :UID: walk@example.org~%:END:~%<2026-11-21 Sat>~%" url)))
-      (cs-server-put server (subseq (caldav::event-url url "walk@example.org") (length "https://cal.example.org"))
+                              :UID: walk@example.org~%:END:~%<2026-11-21 Sat>~%** Swim~%:PROPERTIES:~%~
+                              :UID: swim@example.org~%:END:~%<2026-11-22 Sun>~%" url)))
+      (cs-server-put server "/kiwi/home/elsewhere.ics"
                      (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261120"))
+      (setf (cs-server-requests server) '())
       (let ((pass (cs-pass server text)))
-        (true (find-if (lambda (f) (search "refused the new event Walk" f)) (caldav::calendar-pass-failed pass))
-              "failed: ~a" (caldav::calendar-pass-failed pass))))))
+        (is equal '() (caldav::calendar-pass-failed pass))
+        (is = 1 (cs-puts server))
+        (is = 1 (caldav::calendar-pass-sent pass))
+        (is equal '("walk@example.org") (mapcar #'first (caldav::calendar-pass-incoming pass)))
+        (is = 2 (hash-table-count (cs-server-events server)))))))
 
 (define-test (caldav new-entry-sent-not-counted-deleted)
   ;; an entry made here with no UID yet is sent, and not counted as deleted here while its UID is not written in
@@ -1484,12 +1507,12 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
                                 :from "20261113T100000" :to "20261113T100003")))
 
 (define-test (caldav periods-bounded-together)
-  ;; rules that give nothing for long look through no more periods together than a file may take
-  (let ((caldav::*recur-periods-left* 1000) (start (get-internal-real-time)))
+  ;; rules that give nothing for long take no more steps together than a file may take
+  (let ((caldav::*recur-steps-left* 1000) (start (get-internal-real-time)))
     (dotimes (i 50)
       (is equal '() (cs-recur-times "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30" "20000101T000000"
                                     :from "20010101T000000")))
-    (true (minusp caldav::*recur-periods-left*))
+    (true (minusp caldav::*recur-steps-left*))
     (true (< (- (get-internal-real-time) start) (floor internal-time-units-per-second 2)))))
 
 (define-test (caldav content-lines-folded-by-octets)
@@ -1504,8 +1527,8 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
 
 (define-test (caldav rules-of-an-entry-bounded-together)
   ;; an event of 50 counted rules that never give a time, begun centuries ago: its entry worked out within
-  ;; the periods allowed together
-  (let* ((caldav::*icalendar-most-periods-together* 1000)
+  ;; the steps allowed together
+  (let* ((caldav::*icalendar-most-steps-together* 1000)
          (calendar (apply #'cs-calendar "BEGIN:VEVENT" "UID:many@example.org" "SUMMARY:Many"
                           "DTSTART:16010101T000000Z"
                           (append (loop repeat 50 collect "RRULE:FREQ=DAILY;COUNT=10;BYMONTH=2;BYMONTHDAY=30")
@@ -1719,7 +1742,12 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
 
 (define-test (caldav readers-documented)
   (true (search "the calendar" (documentation 'caldav::calendar-pass-url 'function)))
-  (true (search "unique identifier" (documentation 'caldav::agreed-uid 'function))))
+  (true (search "unique identifier" (documentation 'caldav::agreed-uid 'function)))
+  ;; a reader's documentation is its slot's, the one text written beside the slot
+  (let ((week-start (documentation 'caldav::ical-recur-week-start 'function)))
+    (true (and (search "Monday (1)" week-start) (search "0 for Sunday" week-start)) "~a" week-start))
+  (true (search "ICAL-PROPERTY" (documentation 'caldav::ical-property-value 'function)))
+  (true (search "ICAL-OCCURRENCE" (documentation 'caldav::ical-occurrence-start 'function))))
 
 (define-test (caldav import-lines-worked-out-off-the-editor-thread)
   ;; the lines an import changes in the calendars' file are worked out on the job's thread, not the editor's
@@ -1765,8 +1793,8 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
            (release nil))
       (alexandria:write-string-into-file (format nil "* Home~%") org)
       (sb-int:encapsulate 'caldav::sync-work 'cs-held
-                          (lambda (function job text)
-                            (declare (ignore function job text))
+                          (lambda (function job)
+                            (declare (ignore function job))
                             (loop until release do (sleep 0.01))))
       (sb-int:encapsulate 'tuatara.buffer:buffer-string 'cs-here
                           (lambda (function &rest arguments)
@@ -1836,3 +1864,533 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
       (let ((arguments (uiop:read-file-lines given)))
         (true (member "--globoff" arguments :test #'string=) "~s" arguments)
         (is string= "https://cal.example.invalid/a[1-2].ics" (car (last arguments)))))))
+
+(defun cs-calls (name function)
+  "How many times the function NAME was called while FUNCTION ran, and what
+FUNCTION gave: two values."
+  (let ((calls 0) (result nil))
+    (sb-int:encapsulate name 'cs-calls (lambda (f &rest arguments) (incf calls) (apply f arguments)))
+    (unwind-protect (setf result (funcall function))
+      (sb-int:unencapsulate name 'cs-calls))
+    (values calls result)))
+
+(defun cs-never-yearly (count &key (first 0))
+  "The lines of COUNT events whose yearly rule, begun in year 1 and counted,
+never gives a time (the 30th of February), their UIDs numbered from FIRST."
+  (loop for i from first below (+ first count)
+        append (list "BEGIN:VEVENT" (format nil "UID:never-~d@example.org" i) "SUMMARY:Never"
+                     "DTSTART;VALUE=DATE:00010101" "RRULE:FREQ=YEARLY;COUNT=5;BYMONTH=2;BYMONTHDAY=30" "END:VEVENT")))
+
+(define-test (caldav rule-steps-bounded)
+  ;; the days the rules of a file look at are bounded, however few periods they have
+  (let ((caldav::*icalendar-most-steps-together* 50000))
+    (true (<= (cs-calls 'caldav::day-allowed
+                        (lambda () (caldav::calendar-entries (apply #'cs-calendar (cs-never-yearly 20))
+                                                             :zone (cs-zone) :now (cs-now))))
+              (+ 50000 366)))
+    ;; a file of many calendars shares one bound
+    (with-cs-state ()
+      (let* ((text (apply #'concatenate 'string
+                          (loop for i below 10
+                                collect (apply #'cs-ical-lines
+                                               (append '("BEGIN:VCALENDAR" "VERSION:2.0")
+                                                       (cs-never-yearly 1 :first i)
+                                                       '("END:VCALENDAR"))))))
+             (caldav::*transport* (lambda (method url &key &allow-other-keys)
+                                    (declare (ignore method url))
+                                    (values 200 '() text))))
+        (multiple-value-bind (checks count)
+            (cs-calls 'caldav::day-allowed
+                      (lambda () (caldav::fetch-subscription '(:name "Feed" :url "https://cal.example.invalid/f.ics")
+                                                             :zone (cs-zone) :now (cs-now))))
+          (is = 10 count)
+          (true (<= checks (+ 50000 366)))
+          (dolist (path (list (caldav::subscription-path '(:name "Feed"))
+                              (caldav::subscription-answer-path '(:name "Feed"))))
+            (ignore-errors (tuatara:remove-file path)))))))
+  ;; a time zone's observance of many rules: a few of them read
+  (let ((zone (first (caldav::ical-components-of
+                      (apply #'cs-calendar "BEGIN:VTIMEZONE" "TZID:Many" "BEGIN:STANDARD" "DTSTART:19700101T030000"
+                             "TZOFFSETFROM:+0200" "TZOFFSETTO:+0100"
+                             (append (loop for m from 1 to 12
+                                           collect (format nil "RRULE:FREQ=YEARLY;BYMONTH=~d;BYDAY=-1SU" m))
+                                     '("END:STANDARD" "END:VTIMEZONE")))
+                      "VTIMEZONE"))))
+    (true (<= (cs-calls 'caldav::recur-expand (lambda () (caldav::vtimezone-zone zone))) 4))))
+
+(define-test (caldav sync-failing-after-a-put-keeps-it)
+  ;; a sync that fails after sending a new entry keeps its UID and state: the next sync sends no second copy
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (url "https://cal.example.org/kiwi/home/")
+           (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: ~a~%:END:~%** Walk~%<2026-11-21 Sat>~%" url))
+           (good (cs-transport server))
+           (fail-fetch t)
+           (account '(:name "Home" :url "https://cal.example.org/" :user "kiwi" :password "p\"w")))
+      (cs-server-put server "/kiwi/home/other.ics"
+                     (cs-event-text "UID:other@example.org" "SUMMARY:Other" "DTSTART;VALUE=DATE:20261120"))
+      (flet ((sync-once ()
+               ;; as the sync's job does: the pass is had whether the calendar's sync ends or fails
+               (let* ((caldav::*transport*
+                        (lambda (method url &rest rest &key body &allow-other-keys)
+                          (if (and fail-fetch (string= method "REPORT") (search "calendar-multiget" body))
+                              (caldav::caldav-fail "~a not reached: timed out" url)
+                              (apply good method url rest))))
+                      (sections (caldav::calendar-sections text (caldav::file-entries text)))
+                      (passes (loop for c in (caldav::account-calendars account)
+                                    collect (let ((pass (caldav::calendar-pass-for c)))
+                                              (ignore-errors
+                                               (caldav::sync-calendar account c
+                                                                      (caldav::section-of sections (getf c :url))
+                                                                      :zone (cs-zone) :now (cs-now) :pass pass))
+                                              pass))))
+                 (mapc #'caldav::keep-calendar-state passes)
+                 (setf text (caldav::merged-text text passes))))
+             (walks ()
+               (loop for v being the hash-values of (cs-server-events server)
+                     count (search "SUMMARY:Walk" (cdr v)))))
+        (sync-once)
+        (is = 1 (walks))
+        (true (search ":UID:" text))
+        (sync-once)
+        (is = 1 (walks))
+        (setf fail-fetch nil)
+        (sync-once)
+        (is = 1 (walks))
+        (true (search "** Other" text))))))
+
+(defun cs-rule-days (calendar from days)
+  "The day numbers CALENDAR's occurrences fall on, on the tests' clock, in the
+DAYS days from the universal time FROM, each once."
+  (let ((zone (cs-zone)))
+    (remove-duplicates
+     (loop for o in (caldav::icalendar-occurrences calendar from (+ from (* 86400 days)) :zone zone)
+           collect (floor (tuatara:zone-local-time zone (caldav::ical-occurrence-start o)) 86400)))))
+
+(defun cs-org-days (stamp first days)
+  "The day numbers the timestamp STAMP says, from the day number FIRST, in the
+DAYS days from it: by its rule, or its own day when it has none."
+  (if (tuatara:org-rule-text-p stamp)
+      (let ((rule (tuatara:org-read-rule stamp)))
+        (loop with day = first
+              for next = (tuatara:org-rule-next rule day)
+              while (and next (< next (+ first days)))
+              collect next
+              do (setf day (1+ next))))
+      (list (tuatara:org-ts-get (tuatara:org-read-ts stamp) :day-number))))
+
+(defun cs-days-written (rule start &optional (days 400))
+  "For an event at START, a local time on the tests' clock as a calendar file
+writes it, with the rule of recurrence RULE: the days its entry's timestamp
+says and the days its rule gives, from START for DAYS days, two lists."
+  (let* ((calendar (cs-calendar "BEGIN:VEVENT" "UID:days@example.org" "SUMMARY:Days"
+                                (format nil "DTSTART;TZID=Europe/Stockholm:~a" start)
+                                (format nil "RRULE:~a" rule) "END:VEVENT"))
+         (time (caldav::read-ical-time start "Europe/Stockholm"))
+         (entry (cs-titled "Days" (nth-value 1 (cs-entries calendar))))
+         (stamp (first (tuatara:agenda-entry-get entry :stamps))))
+    (values (sort (cs-org-days stamp (caldav::ical-time-day time) days) #'<)
+            (sort (cs-rule-days calendar
+                                (tuatara:zone-universal-time (cs-zone) (caldav::ical-local time))
+                                days)
+                  #'<))))
+
+(define-test (caldav weekly-rules-in-their-weeks)
+  ;; every N weeks on several weekdays: Org's days are the rule's, a weekday earlier in the week than the first
+  ;; day's in the rule's next week of its own
+  (dolist (case '(("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE" "20261104T090000")
+                  ("FREQ=WEEKLY;INTERVAL=3;BYDAY=TU,TH" "20261105T090000")
+                  ("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,WE;WKST=SU" "20261104T090000")
+                  ("FREQ=WEEKLY;INTERVAL=2;BYDAY=WE,FR" "20261104T090000")))
+    (multiple-value-bind (org rule) (apply #'cs-days-written case)
+      (is equal rule org "~a" (first case))))
+  ;; the other way: Org's every two weeks on Monday and Wednesday, from a Wednesday, sent as the same days
+  (let* ((stamp "<%%(or (diary-cyclic 14 11 9 2026) (diary-cyclic 14 11 4 2026)) 09:00>")
+         (entry (second (tuatara:org-agenda-file-entries "/x/a.org" (format nil "* Calendar~%** Shift~%~a~%" stamp))))
+         (calendar (caldav::components-calendar (cs-sent entry) nil))
+         (first (tuatara:day-number 2026 11 4)))
+    (is equal (cs-org-days stamp first 400)
+        (sort (cs-rule-days calendar (tuatara:zone-universal-time (cs-zone) (* 86400 first)) 400) #'<))))
+
+(define-test (caldav until-earlier-in-the-day)
+  ;; a rule ending earlier in its last day than its times: Org ends with the rule's last time, not a day after
+  (multiple-value-bind (org rule) (cs-days-written "FREQ=DAILY;UNTIL=20261110T070000Z" "20261104T090000")
+    (is equal rule org))
+  (multiple-value-bind (org rule) (cs-days-written "FREQ=DAILY;UNTIL=20261110T080000Z" "20261104T090000")
+    (is equal rule org)))
+
+(define-test (caldav two-events-of-one-uid)
+  ;; two events of one UID, as some public calendars hold: an entry each, in order, each with its own day and
+  ;; neither said to be written out
+  (let* ((calendar (cs-calendar "BEGIN:VEVENT" "UID:same@example.org" "DTSTART;VALUE=DATE:20261201" "SUMMARY:First"
+                                "END:VEVENT"
+                                "BEGIN:VEVENT" "UID:same@example.org" "DTSTART;VALUE=DATE:20261205" "SUMMARY:Second"
+                                "END:VEVENT"))
+         (text (cs-entries calendar)))
+    (is equal '("First" "Second")
+        (mapcar (lambda (g) (caldav::ical-value-of (first g) "SUMMARY")) (caldav::uid-groups calendar)))
+    (true (search (format nil "** First~%:PROPERTIES:~%:UID: same@example.org~%:END:~%<2026-12-01 Tue>") text))
+    (true (search (format nil "** Second~%:PROPERTIES:~%:UID: same@example.org~%:END:~%<2026-12-05 Sat>") text))
+    (false (search ":RRULE:" text))))
+
+(define-test (caldav several-times-of-an-entry)
+  ;; an entry of three times, two on one day, one longer: one event of one UID, its other times added dates
+  ;; (RDATE), sent in one request; when the server's copy changes, the entry written back with all three
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (url "https://cal.example.org/kiwi/home/")
+           (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: ~a~%:END:~%** Fair~%<2026-11-23 Mon 09:00-10:00>~%~
+                              <2026-11-24 Tue 09:00-10:00>~%<2026-11-24 Tue 15:00-17:00>~%" url)))
+      (setf text (cs-sync server text))
+      (is = 1 (cs-puts server))
+      (is = 1 (hash-table-count (cs-server-events server)))
+      (let* ((path (loop for p being the hash-keys of (cs-server-events server) return p))
+             (copy (cdr (gethash path (cs-server-events server))))
+             (events (caldav::calendar-events (first (caldav::icalendar-read copy)))))
+        (is = 1 (length events))
+        (is string= "DTSTART;TZID=Europe/Stockholm:20261123T090000" (cs-property-line (first events) "DTSTART"))
+        (is equal '("RDATE;TZID=Europe/Stockholm:20261124T090000"
+                    "RDATE;VALUE=PERIOD;TZID=Europe/Stockholm:20261124T150000/20261124T170000")
+            (mapcar #'caldav::property-line (caldav::ical-properties-of (first events) "RDATE")))
+        ;; changed on the server: its title, the times as they were
+        (cs-server-put server path (cl-ppcre:regex-replace "SUMMARY:Fair" copy "SUMMARY:Fair day"))
+        (setf text (cs-sync server text))
+        (true (search "** Fair day" text) "~a" text)
+        (true (search "<2026-11-23 Mon 09:00-10:00>" text))
+        (true (search "<2026-11-24 Tue 09:00-10:00>" text))
+        (true (search "<2026-11-24 Tue 15:00-17:00>" text))
+        ;; nothing changed here since: nothing sent
+        (setf text (cs-sync server text))
+        (is = 0 (cs-puts server))))))
+
+(define-test (caldav added-dates-as-timestamps)
+  ;; an event of another calendar with added dates: one entry of all its times, one cancelled left out and one
+  ;; moved where it went, and read back as the same times
+  (let* ((calendar (cs-calendar "BEGIN:VEVENT" "UID:fair@example.org" "SUMMARY:Fair"
+                                "DTSTART;TZID=Europe/Stockholm:20261123T090000"
+                                "DTEND;TZID=Europe/Stockholm:20261123T100000"
+                                "RDATE;TZID=Europe/Stockholm:20261124T090000,20261125T090000,20261126T090000"
+                                "RDATE;VALUE=PERIOD:20261127T140000Z/PT2H"
+                                "EXDATE;TZID=Europe/Stockholm:20261125T090000" "END:VEVENT"
+                                "BEGIN:VEVENT" "UID:fair@example.org"
+                                "RECURRENCE-ID;TZID=Europe/Stockholm:20261126T090000"
+                                "DTSTART;TZID=Europe/Stockholm:20261126T130000"
+                                "DTEND;TZID=Europe/Stockholm:20261126T140000" "SUMMARY:Fair" "END:VEVENT")))
+    (multiple-value-bind (text entries) (cs-entries calendar)
+      (false (search ":RRULE:" text) "~a" text)
+      (is equal '("<2026-11-23 Mon 09:00-10:00>" "<2026-11-24 Tue 09:00-10:00>" "<2026-11-26 Thu 13:00-14:00>"
+                  "<2026-11-27 Fri 15:00-17:00>")
+          (sort (copy-list (tuatara:agenda-entry-get (cs-titled "Fair" entries) :stamps)) #'string<))
+      ;; read back against the calendar's copy: its times hold, kept as the calendar wrote them
+      (let ((sent (cs-sent (cs-titled "Fair" entries) :agreed calendar)))
+        (is = 2 (length sent))
+        (is equal (mapcar #'caldav::property-line (caldav::ical-properties-of (first (caldav::calendar-events calendar))
+                                                                              "RDATE"))
+            (mapcar #'caldav::property-line (caldav::ical-properties-of (first sent) "RDATE"))))))
+  ;; a time that repeats other than the first is no event a calendar can take
+  (let ((entry (second (tuatara:org-agenda-file-entries
+                        "/x/a.org" (format nil "* Calendar~%** Odd~%<2026-11-23 Mon>~%<2026-11-30 Mon +1w>~%")))))
+    (is string= "only the first of an entry's times may repeat"
+        (handler-case (progn (cs-sent entry) "sent") (caldav::entry-error (e) (caldav::entry-error-text e))))))
+
+(define-test (caldav old-events-of-several-times-read-whole)
+  ;; a calendar file an older caldav wrote, an event for each of an entry's times: one entry of them all, sent
+  ;; back as one event with added dates at the next sync
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (url "https://cal.example.org/kiwi/home/")
+           (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: ~a~%:END:~%" url)))
+      (cs-server-put server "/kiwi/home/fair.ics"
+                     (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0"
+                                    "BEGIN:VEVENT" "UID:fair@tuatara" "SUMMARY:Fair"
+                                    "DTSTART;VALUE=DATE:20261123" "DTEND;VALUE=DATE:20261124" "END:VEVENT"
+                                    "BEGIN:VEVENT" "UID:fair@tuatara-20261124" "SUMMARY:Fair"
+                                    "DTSTART;VALUE=DATE:20261124" "DTEND;VALUE=DATE:20261125" "END:VEVENT"
+                                    "END:VCALENDAR"))
+      (setf text (cs-sync server text))
+      (true (search (format nil "<2026-11-23 Mon>~%<2026-11-24 Tue>") text) "~a" text)
+      (setf text (cs-sync server text))
+      (let ((events (caldav::calendar-events
+                     (first (caldav::icalendar-read (cdr (gethash "/kiwi/home/fair.ics" (cs-server-events server))))))))
+        (is equal '("fair@tuatara") (mapcar (lambda (e) (caldav::ical-value-of e "UID")) events))
+        (is string= "RDATE;VALUE=DATE:20261124" (cs-property-line (first events) "RDATE"))))))
+
+(define-test (caldav new-entries-of-one-heading)
+  ;; two new entries named alike: each given its own UID, and no third event made
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (url "https://cal.example.org/kiwi/home/")
+           (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: ~a~%:END:~%** Gym~%<2026-11-23 Mon 18:00>~%~
+                              ** Gym~%<2026-11-25 Wed 18:00>~%" url)))
+      (dotimes (i 3) (setf text (cs-sync server text)))
+      (is = 2 (hash-table-count (cs-server-events server)))
+      (let ((uids (loop for e in (caldav::file-entries text)
+                        for uid = (caldav::entry-property e "UID")
+                        when uid collect uid)))
+        (is = 2 (length uids))
+        (is = 2 (length (remove-duplicates uids :test #'string=)))))))
+
+(define-test (caldav uid-written-in-the-first-drawer)
+  ;; a UID goes into the entry's own drawer alone, not into a drawer quoted further down
+  (let ((text (caldav::with-uid (format nil "** Talk~%:PROPERTIES:~%:LOCATION: Hall~%:END:~%<2026-11-23 Mon>~%~
+                                             #+begin_example~%:PROPERTIES:~%:END:~%#+end_example~%")
+                                "talk@example.org")))
+    (is = 1 (cs-count-lines "^:UID: talk@example.org$" text))
+    (true (search (format nil "** Talk~%:PROPERTIES:~%:UID: talk@example.org~%:LOCATION: Hall~%") text))))
+
+(define-test (caldav range-of-days-by-rule)
+  ;; a date by rule that is a range of days alone: every day of it
+  (let* ((entry (second (tuatara:org-agenda-file-entries
+                         "/x/a.org" (format nil "* Calendar~%** Camp~%<%%(diary-block 11 4 2026 11 9 2026)>~%"))))
+         (event (first (cs-sent entry))))
+    (is string= "DTSTART;VALUE=DATE:20261104" (cs-property-line event "DTSTART"))
+    (is string= "RRULE:FREQ=DAILY;UNTIL=20261109" (cs-property-line event "RRULE"))))
+
+(define-test (caldav unreadable-entry-leaves-the-others)
+  ;; an entry that cannot be read as an event is said, and the calendar's other entries are sent all the same
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (url "https://cal.example.org/kiwi/home/")
+           (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: ~a~%:END:~%** Bad~%<2026-11-23 Mon>~%~
+                              ** Good~%<2026-11-24 Tue>~%" url)))
+      (sb-int:encapsulate 'caldav::entry-components 'cs-bad
+                          (lambda (f entry &rest arguments)
+                            (if (string= (tuatara:agenda-entry-get entry :title) "Bad")
+                                (error "unreadable")
+                                (apply f entry arguments))))
+      (unwind-protect
+           (let ((pass (cs-pass server text)))
+             (is = 1 (caldav::calendar-pass-sent pass))
+             (true (find-if (lambda (f) (search "Bad could not be read" f)) (caldav::calendar-pass-failed pass))))
+        (sb-int:unencapsulate 'caldav::entry-components 'cs-bad)))))
+
+(define-test (caldav subscription-asked-whether-changed)
+  ;; a subscription is asked whether it changed since its copy: unchanged, nothing is fetched or written; its
+  ;; text the same, nothing is written; a sync on its own asks for it once an hour
+  (with-cs-state ()
+    (let* ((feed (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0" "BEGIN:VEVENT" "UID:h@example.org"
+                                "SUMMARY:Holiday" "DTSTART;VALUE=DATE:20261225" "END:VEVENT" "END:VCALENDAR"))
+           (subscription '(:name "Holidays" :url "https://cal.example.invalid/h.ics"))
+           (asked '())
+           (etag "\"1\"")
+           (caldav::*transport* (lambda (method url &key headers &allow-other-keys)
+                                  (declare (ignore method url))
+                                  (push (cdr (assoc "If-None-Match" headers :test #'string-equal)) asked)
+                                  (if (equal (first asked) etag)
+                                      (values 304 '() "")
+                                      (values 200 (and etag (list (cons "etag" etag))) feed))))
+           (written 0))
+      ;; the cache is the tests' own, kept from one run to the next
+      (dolist (path (list (caldav::subscription-path subscription) (caldav::subscription-answer-path subscription)))
+        (ignore-errors (tuatara:remove-file path)))
+      (sb-int:encapsulate 'tuatara:replace-file 'cs-written
+                          (lambda (function path &rest arguments)
+                            (when (search "subscriptions" (princ-to-string path)) (incf written))
+                            (apply function path arguments)))
+      (unwind-protect
+           (progn
+             (is = 1 (caldav::fetch-subscription subscription :zone (cs-zone) :now (cs-now)))
+             (is = 2 written)
+             (true (search "* Holiday" (tuatara:file-text (caldav::subscription-path subscription))))
+             ;; unchanged: asked with its entity tag, answered 304
+             (is = 1 (caldav::fetch-subscription subscription :zone (cs-zone) :now (cs-now)))
+             (is equal etag (first asked))
+             (is = 2 written)
+             ;; a server that keeps no entity tags, its text the same: nothing written
+             (setf etag nil)
+             (is = 1 (caldav::fetch-subscription subscription :zone (cs-zone) :now (cs-now)))
+             (is = 3 written))
+        (sb-int:unencapsulate 'tuatara:replace-file 'cs-written)
+        (dolist (path (list (caldav::subscription-path subscription) (caldav::subscription-answer-path subscription)))
+          (ignore-errors (tuatara:remove-file path))))
+      (let ((caldav::*subscriptions-asked* (make-hash-table :test 'equal)))
+        (true (caldav::subscription-due-p subscription 1000000))
+        (setf (gethash (getf subscription :url) caldav::*subscriptions-asked*) 1000000)
+        (false (caldav::subscription-due-p subscription (+ 1000000 600)))
+        (true (caldav::subscription-due-p subscription (+ 1000000 3600)))))))
+
+(define-test (caldav idle-sync-reads-nothing)
+  ;; the calendars' file as the last sync that had nothing to send left it, and the server saying nothing
+  ;; changed: the sync reads neither the file nor the calendar's state; once the server changes, it syncs
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (url "https://cal.example.org/kiwi/home/")
+           (inner (cs-transport server))
+           (caldav::*transport*
+             (lambda (method url &rest rest &key body &allow-other-keys)
+               (multiple-value-bind (status headers answer) (apply inner method url rest)
+                 (values status headers
+                         (if (and (string= method "PROPFIND") (search "resourcetype/><d:displayname" body))
+                             (cl-ppcre:regex-replace
+                              "</d:displayname>" answer
+                              (format nil "</d:displayname><cs:getctag xmlns:cs=\"http://calendarserver.org/ns/\">~
+                                           c~d</cs:getctag>" (cs-server-token server)))
+                             answer)))))
+           (tuatara-user::*caldav-accounts* '((:name "Home" :url "https://cal.example.org/" :user "kiwi"
+                                               :password-command "printf %s 'p\"w'")))
+           (tuatara-user::*caldav-subscriptions* '())
+           (caldav::*quiet-calendars* (make-hash-table :test 'equal))
+           (caldav::*account-homes* (make-hash-table :test 'equal))
+           (states 0))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261120"))
+      (let* ((account '(:name "Home" :url "https://cal.example.org/" :user "kiwi" :password "p\"w"))
+             (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: ~a~%:END:~%" url))
+             (pass nil))
+        ;; two syncs as the command's, with this server's tags: the second has nothing to send or fetch
+        (dotimes (i 2)
+          (let ((sections (caldav::calendar-sections text (caldav::file-entries text)))
+                (calendar (first (caldav::account-calendars account))))
+            (setf pass (caldav::sync-calendar account calendar (caldav::section-of sections url)
+                                              :zone (cs-zone) :now (cs-now)))
+            (caldav::keep-calendar-state pass)
+            (setf text (caldav::merged-text text (list pass)))))
+        ;; as the sync's taking in notes a calendar whose pass ended whole
+        (true (caldav::calendar-pass-whole pass))
+        (setf (gethash url caldav::*quiet-calendars*)
+              (cons (caldav::calendar-pass-ctag pass) (caldav::calendar-pass-missing pass)))
+        (sb-int:encapsulate 'caldav::read-calendar-state 'cs-states
+                            (lambda (function &rest arguments) (incf states) (apply function arguments)))
+        (unwind-protect
+             (flet ((idle-job (text)
+                      (let ((job (caldav::make-caldav-job nil t)))
+                        (setf (caldav::caldav-job-idle job) t
+                              (caldav::calendars-file-job-before job) (list 1 nil text))
+                        (setf (cs-server-requests server) '())
+                        (caldav::sync-work job)
+                        job)))
+               ;; no text given: reading it would fail
+               (let ((job (idle-job nil)))
+                 (is equal '() (caldav::caldav-job-failed job))
+                 (is = 0 states)
+                 (false (find "REPORT" (cs-server-requests server) :key #'first :test #'string=)))
+               (cs-server-put server "/kiwi/home/swim.ics"
+                              (cs-event-text "UID:swim@example.org" "SUMMARY:Swim" "DTSTART;VALUE=DATE:20261121"))
+               (let ((job (idle-job text)))
+                 (is equal '() (caldav::caldav-job-failed job))
+                 (is = 1 states)
+                 (is = 1 (caldav::calendar-pass-fetched (first (caldav::caldav-job-passes job))))))
+          (sb-int:unencapsulate 'caldav::read-calendar-state 'cs-states))))))
+
+(define-test (caldav deleted-by-the-account-holding-them)
+  ;; events deleted here, of two accounts on one server: each deleted by its own account, signed in once each,
+  ;; each calendar's state written once; a refusal said as one, not as a change
+  (with-cs-state ()
+    (let* ((deleted '())
+           (caldav::*transport*
+             (lambda (method url &key body user &allow-other-keys)
+               (let ((path (caldav::url-path url)))
+                 (cond ((string= method "DELETE")
+                        (push (list user path) deleted)
+                        (if (search "refused" path) (values 403 '() "") (values 204 '() "")))
+                       ((search "current-user-principal" body)
+                        (values 207 '() (cs-multistatus
+                                         (cs-ok path (format nil "<d:current-user-principal><d:href>/~a/</d:href>~
+                                                                  </d:current-user-principal>" user)))))
+                       ((search "calendar-home-set" body)
+                        (values 207 '() (cs-multistatus
+                                         (cs-ok path (format nil "<c:calendar-home-set><d:href>/~a/</d:href>~
+                                                                  </c:calendar-home-set>" user)))))
+                       (t (values 207 '() (cs-multistatus
+                                           (cs-ok (format nil "/~a/home/" user)
+                                                  "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"))))))))
+           (tuatara-user::*caldav-accounts*
+             '((:name "Kiwi" :url "https://cal.example.org/" :user "kiwi" :password-command "printf %s k")
+               (:name "Weka" :url "https://cal.example.org/" :user "weka" :password-command "printf %s w")))
+           (caldav::*account-homes* (make-hash-table :test 'equal))
+           (missing (loop for (user name) in '(("weka" "a") ("kiwi" "b") ("weka" "refused") ("weka" "c"))
+                          for url = (format nil "https://cal.example.org/~a/home/" user)
+                          for directory = (caldav::calendar-directory url)
+                          collect (list directory
+                                        (caldav::make-agreed (format nil "~a~a.ics" url name) "\"1\""
+                                                             (format nil "~a.ics" name) name)
+                                        url)))
+           (job (caldav::make-calendar-delete-job nil missing)))
+      (loop for (directory agreed) in missing
+            do (multiple-value-bind (token events) (caldav::read-calendar-state directory)
+                 (caldav::write-calendar-state directory token (cons agreed events))))
+      (multiple-value-bind (sign-ins) (cs-calls 'caldav::signed-in
+                                                (lambda ()
+                                                  (multiple-value-bind (writes)
+                                                      (cs-calls 'caldav::write-calendar-state
+                                                                (lambda () (caldav::delete-missing-work job)))
+                                                    (is = 2 writes))))
+        (is = 2 sign-ins))
+      (is equal '(("kiwi" "/kiwi/home/b.ics") ("weka" "/weka/home/a.ics") ("weka" "/weka/home/c.ics")
+                  ("weka" "/weka/home/refused.ics"))
+          (sort (copy-list deleted) #'string< :key (lambda (d) (format nil "~{~a~}" d))))
+      (is equal '("refused: the server refused its deletion (403)") (caldav::calendar-delete-job-failed job))
+      (is equal '("refused")
+          (mapcar #'caldav::agreed-uid
+                  (nth-value 1 (caldav::read-calendar-state
+                                (caldav::calendar-directory "https://cal.example.org/weka/home/"))))))))
+
+(define-test (caldav own-machine-however-spelled)
+  ;; this machine by any spelling: http allowed to it, and no redirect from elsewhere to it
+  (dolist (host '("localhost" "LocalHost:8080" "localhost." "cal.localhost" "127.0.0.1" "127.0.0.2:5232" "127.1"
+                  "2130706433" "0x7f000001" "0177.0.0.1" "0.0.0.0" "[::1]" "[::1]:5232" "[0:0:0:0:0:0:0:1]"
+                  "[::ffff:127.0.0.1]" "[::ffff:7f00:1]" "[::]"))
+    (true (caldav::own-machine-p host) "~a" host)
+    (false (caldav::redirect-allowed-p "https://cal.example.org/" (format nil "https://~a/x" host)) "~a" host))
+  (dolist (host '("cal.example.org" "128.0.0.1" "10.0.0.1" "[2001:db8::1]" "[::ffff:10.0.0.1]" "localhost.example.org"
+                  "127.0.0.1.example.org" "[::2]" "256.0.0.1"))
+    (false (caldav::own-machine-p host) "~a" host)))
+
+(define-test (caldav place-and-uid-kept-from-markup)
+  ;; a calendar's place and UID are written kept from markup, as its title is, and read back as they were
+  (let ((place "[[https://evil.example/login][Room 5]] @@latex:\\input{x}@@ {{{m}}}")
+        (uid "[[https://evil.example/u][id]]"))
+    (multiple-value-bind (text entries)
+        (cs-entries (cs-calendar "BEGIN:VEVENT" (format nil "UID:~a" uid) "SUMMARY:Talk"
+                                 (format nil "LOCATION:~a" (caldav::content-text-escaped place))
+                                 "DTSTART;VALUE=DATE:20261120" "END:VEVENT"))
+      (false (search "[[" text) "~a" text)
+      (false (search "@@latex" text))
+      (false (search "{{{" text))
+      (let ((entry (cs-titled "Talk" entries)))
+        (is string= place (caldav::entry-property entry "LOCATION"))
+        (is string= uid (caldav::entry-property entry "UID"))
+        (is string= (format nil "LOCATION:~a" (caldav::content-text-escaped place))
+            (cs-property-line (first (cs-sent entry)) "LOCATION"))))))
+
+(define-test (caldav stale-change-worked-out-again-in-the-background)
+  ;; what a job worked out, the calendars' file changed meanwhile: worked out again by a job's work, never on
+  ;; the thread that puts it in, and put in once that ends
+  (with-test-directory (dir)
+    (let* ((org (namestring (merge-pathnames "calendars.org" dir)))
+           (caldav::*caldav-file* org)
+           (here sb-thread:*current-thread*)
+           (changed-here 0)
+           (started '())
+           (outcome :none))
+      (alexandria:write-string-into-file (format nil "* Home~%") org)
+      (sb-int:encapsulate 'tuatara:start-job-thread 'cs-held
+                          (lambda (function job work &rest keys)
+                            (declare (ignore function keys))
+                            (push (cons job work) started)
+                            job))
+      (unwind-protect
+           (let* ((buffer (caldav::calendars-buffer))
+                  (change (lambda (text)
+                            (when (eq sb-thread:*current-thread* here) (incf changed-here))
+                            (concatenate 'string text (format nil "** Walk~%"))))
+                  (job (caldav::make-calendar-import-job buffer "/x.ics" nil))
+                  (caldav::*sync-job* job))
+             (caldav::note-calendars-file job buffer)
+             (caldav::prepare-calendars-change job change)
+             (setf changed-here 0)
+             (tuatara.buffer:buffer-insert buffer 0 (format nil "# a line of yours~%"))
+             (is eq :later (caldav::put-into-calendars change job nil (lambda (put) (setf outcome put))))
+             (is = 0 changed-here)
+             (is = 1 (length started))
+             (destructuring-bind (redo . work) (first started)
+               (is eq redo caldav::*sync-job*)
+               (sb-thread:join-thread (sb-thread:make-thread (lambda () (funcall work redo))))
+               (caldav::job-take-in redo))
+             (is = 0 changed-here)
+             (is eq :not-saved outcome)
+             (true (search "** Walk" (tuatara.buffer:buffer-string buffer)))
+             (true (search "# a line of yours" (tuatara.buffer:buffer-string buffer))))
+        (sb-int:unencapsulate 'tuatara:start-job-thread 'cs-held)
+        (let ((b (tuatara.buffer:find-buffer "calendars.org")))
+          (when b (tuatara.buffer:buffer-mark-saved b) (tuatara.buffer:kill-buffer b)))))))

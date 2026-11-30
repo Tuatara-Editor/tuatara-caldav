@@ -44,10 +44,70 @@ the rest (its path, at least /), as three values; NIL when it is no web address.
     (and match (values (string-downcase (aref groups 0)) (aref groups 1)
                        (if (plusp (length (aref groups 2))) (aref groups 2) "/")))))
 
+(defun ipv4-number (text)
+  "TEXT, an Internet Protocol version 4 (IPv4) address as the system reads
+one, as a number: one to four parts apart by dots, each decimal, octal after
+a 0 or hexadecimal after 0x, the last filling the octets left
+\(127.1 is 127.0.0.1). NIL when it is none."
+  (let ((parts (uiop:split-string text :separator ".")))
+    (when (<= 1 (length parts) 4)
+      (let ((numbers (loop for part in parts
+                           for n = (cond ((zerop (length part)) nil)
+                                         ((and (> (length part) 2) (string-equal "0x" part :end2 2))
+                                          (ignore-errors (parse-integer part :start 2 :radix 16)))
+                                         ((and (> (length part) 1) (char= (char part 0) #\0))
+                                          (ignore-errors (parse-integer part :start 1 :radix 8)))
+                                         ((every #'digit-char-p part) (parse-integer part)))
+                           unless (and n (>= n 0)) return nil
+                           collect n)))
+        (when (and numbers
+                   (every (lambda (n) (< n 256)) (butlast numbers))
+                   (< (car (last numbers)) (expt 256 (- 5 (length numbers)))))
+          (+ (loop for n in (butlast numbers) for shift downfrom 24 by 8 sum (ash n shift))
+             (car (last numbers))))))))
+
+(defun ipv6-groups (text)
+  "TEXT, an Internet Protocol version 6 (IPv6) address without its brackets,
+as a list of its eight groups, numbers; :: and an IPv4 address at its end
+read as the address says. NIL when it is none."
+  (let* ((text (subseq text 0 (position #\% text)))
+         (gap (search "::" text))
+         (ends (if gap (list (subseq text 0 gap) (subseq text (+ gap 2))) (list text))))
+    (flet ((groups (part)
+             ;; the groups of PART, a run of them apart by colons, or :BAD
+             (if (zerop (length part))
+                 '()
+                 (loop for (word . more) on (uiop:split-string part :separator ":")
+                       for v4 = (and (null more) (find #\. word) (ipv4-number word))
+                       if v4 append (list (ash v4 -16) (logand v4 #xffff))
+                       else if (and (<= 1 (length word) 4) (every (lambda (c) (digit-char-p c 16)) word))
+                              collect (parse-integer word :radix 16)
+                       else do (return :bad)))))
+      (let ((parts (mapcar #'groups ends)))
+        (unless (or (member :bad parts) (search "::" text :start2 (if gap (+ gap 2) 0)))
+          (let ((count (reduce #'+ parts :key #'length)))
+            (cond ((and gap (< count 8))
+                   (append (first parts) (make-list (- 8 count) :initial-element 0) (second parts)))
+                  ((and (not gap) (= count 8)) (first parts)))))))))
+
 (defun own-machine-p (host)
-  "True when HOST, a host and maybe its port, names this machine."
+  "True when HOST, a host and maybe its port, names this machine, however it
+is spelled: localhost and names ending in .localhost, with or without a last
+dot; any address 127.x.x.x or 0.x.x.x, in any form the system reads; and the
+addresses ::1 and :: and those of IPv4 within IPv6 (::ffff:127.0.0.1)."
   (let ((name (string-downcase (cl-ppcre:regex-replace-all "(?<=[^:\\]]):\\d+$|(?<=\\]):\\d+$" host ""))))
-    (member name '("localhost" "127.0.0.1" "[::1]") :test #'string=)))
+    (if (and (> (length name) 1) (char= (char name 0) #\[) (char= (char name (1- (length name))) #\]))
+        (let ((groups (ipv6-groups (subseq name 1 (1- (length name))))))
+          (and groups
+               (every #'zerop (subseq groups 0 5))
+               (or (and (zerop (sixth groups)) (zerop (seventh groups)) (<= (eighth groups) 1))
+                   (and (= (sixth groups) #xffff) (member (ash (seventh groups) -8) '(0 127))))
+               t))
+        (let* ((name (string-right-trim "." name))
+               (number (ipv4-number name)))
+          (or (string= name "localhost")
+              (uiop:string-suffix-p name ".localhost")
+              (and number (member (ash number -24) '(0 127)) t))))))
 
 (defun url-allowed-p (url)
   "True when the web address (URL) may be reached: https, or http to this
@@ -126,8 +186,9 @@ not the server says its length first."
   (let ((curl (find-program "curl")))
     (unless curl (caldav-fail "curl is not installed: syncing calendars needs it"))
     ;; a line break would end curl's line of the name and password and begin another
-    (when (find-if (lambda (c) (member c '(#\Newline #\Return #\Nul)))
-                   (concatenate 'string (or user "") (or password "")))
+    (when (flet ((line-break-p (c) (member c '(#\Newline #\Return #\Nul))))
+            ;; each looked at where it is: a copy of the password would be one more to wipe
+            (or (find-if #'line-break-p (or user "")) (find-if #'line-break-p (or password ""))))
       (caldav-fail "The name or password for ~a holds a line break: not sent" url))
     (let ((directory (new-private-directory (private-cache-directory "caldav/requests/") :hold nil))
           (input (if user (curl-user-line user password) "")))
@@ -173,6 +234,11 @@ number, or NIL) and why."
             (ignore-errors (parse-integer (string-trim " " (subseq said (min (length said) (1+ before)) last))))
             (one-line (subseq said (min (length said) (1+ last)))))))
 
+(defun on-account-server-p (account url)
+  "True when the web address (URL) is on the server of ACCOUNT's address: the
+same host and port."
+  (equalp (nth-value 1 (url-parts url)) (nth-value 1 (url-parts (getf account :url)))))
+
 (defun request (account method url &key headers body (redirects *most-redirects*))
   "Make the request METHOD to web address (URL) for ACCOUNT, as *TRANSPORT*
 does, following redirects to addresses that may be reached by the same scheme,
@@ -182,8 +248,7 @@ body, and the address answering as a fourth."
   (unless (url-allowed-p url)
     (caldav-fail "~a is not https, nor on this machine: not reached" url))
   ;; an account's password goes to its own server alone, whatever an answer names
-  (when (and (getf account :user) (getf account :url)
-             (not (equalp (nth-value 1 (url-parts url)) (nth-value 1 (url-parts (getf account :url))))))
+  (when (and (getf account :user) (getf account :url) (not (on-account-server-p account url)))
     (caldav-fail "~a is not on the server of ~a: not reached with its password" url (getf account :name)))
   (multiple-value-bind (status answer-headers answer)
       (funcall *transport* method url :headers headers :body body

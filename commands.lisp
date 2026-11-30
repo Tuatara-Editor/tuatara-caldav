@@ -52,36 +52,90 @@ when the file was not taken down."
               (handler-case (cons version (line-edits rope (funcall change (noted-calendars-text job))))
                 (error () nil)))))))
 
-(defun put-into-calendars (change &optional job quiet)
+(defvar *sync-job* nil
+  "The sync running or last run, or the work putting what it fetched into the
+calendars' file again, or NIL.")
+
+(defun put-calendars-edits (buffer edits quiet)
+  "Put EDITS (LINE-EDITS) into BUFFER, the calendars' file's, as one change to
+undo, and save it, as PUT-INTO-CALENDARS says; what it gives."
+  (handler-case
+      (when (plusp (length edits))
+        (let ((yours (buffer-modified-p buffer)))
+          (check-writable buffer)
+          (put-text-by-lines buffer (buffer-text buffer) nil :edits edits)
+          (cond (yours :not-saved)
+                ((save-buffer-with-care buffer :quiet quiet) :saved)
+                (t :refused))))
+    (error (e) (princ-to-string e))))
+
+(define-record (calendars-redo-job (:include calendars-file-job)
+                                   (:constructor make-calendars-redo-job (buffer change quiet then))
+                                   (:copier nil))
+  "Working out again, from the calendars' file as it stands, the edits CHANGE
+makes to it, the file having changed since the job that first worked them out
+took it down; THEN is called with what putting them in gave."
+  (change nil :documentation "The change CALENDARS-REDO-JOB works out, a function of the calendars' file's text.")
+  (quiet nil :documentation "True when nothing is asked as the edits of CALENDARS-REDO-JOB are put in.")
+  (then nil
+        :documentation "What is done once the edits of CALENDARS-REDO-JOB are put in, a function of what
+PUT-INTO-CALENDARS gave."))
+
+(define-job-words calendars-redo-job
+  :doing "Working out the calendars' file again"
+  :description "Working out again what goes into the calendars' file, changed meanwhile"
+  :verb "write into the calendars' file"
+  :left-words "nothing written")
+
+(defun put-into-calendars (change &optional job quiet then)
   "Make the calendars' file what CHANGE, a function of its text, gives, only
 the lines that differ changed, one change to undo, and save it. The edits JOB
 worked out (PREPARE-CALENDARS-CHANGE) are put in as they are while the file is
-as JOB took it down; else CHANGE is run on its text now. A buffer of the file
-with changes of yours not saved is not saved: the edits are put in beside
-them. With QUIET nothing is asked; a save that would ask is not made.
-:SAVED when it changed and was saved, :NOT-SAVED when it changed but has
-changes of yours, :REFUSED when it changed and the save was not made (the file
-changed on disk, or cannot be written), NIL when nothing changed."
+as JOB took it down. When it changed since, or JOB worked none out, they are
+worked out again in the background from the file as it stands and put in
+when that ends, the editor never waiting on them; without THEN, CHANGE is run
+on the file's text now, on this thread. A buffer of the file with changes of
+yours not saved is not saved: the edits are put in beside them. With QUIET
+nothing is asked; a save that would ask is not made. The outcome is :SAVED
+when the file changed and was saved, :NOT-SAVED when it changed but has
+changes of yours, :REFUSED when it changed and the save was not made (the
+file changed on disk, or cannot be written), NIL when nothing changed, or
+words saying why it could not be changed. THEN, when given, is called with
+the outcome once it is known. Returns the outcome, or :LATER when the edits
+are worked out again in the background."
   (let* ((buffer (calendars-buffer))
-         (yours (buffer-modified-p buffer))
-         (worked (and job (calendars-file-job-edits job)))
-         (edits (if (and worked (eq (car worked) (buffer-version buffer)))
-                    (cdr worked)
-                    (let ((text (buffer-string buffer)))
-                      (line-edits (buffer-text buffer) (funcall change text))))))
-    (when (plusp (length edits))
-      (check-writable buffer)
-      (put-text-by-lines buffer (buffer-text buffer) nil :edits edits)
-      (cond (yours :not-saved)
-            ((save-buffer-with-care buffer :quiet quiet) :saved)
-            (t :refused)))))
+         (worked (and job (calendars-file-job-edits job))))
+    (cond ((and worked (eql (car worked) (buffer-version buffer)))
+           (let ((outcome (put-calendars-edits buffer (cdr worked) quiet)))
+             (if then (funcall then outcome) outcome)))
+          (then
+           (let ((redo (make-calendars-redo-job buffer change quiet then)))
+             ;; a sync is not over until what it fetched is in the file
+             (when (and job (eq job *sync-job*)) (setf *sync-job* redo))
+             (note-calendars-file redo buffer)
+             (start-job-thread redo (lambda (redo) (prepare-calendars-change redo change))
+                               :name "tuatara caldav again")
+             :later))
+          (t (put-calendars-edits buffer (line-edits (buffer-text buffer) (funcall change (buffer-string buffer)))
+                                  quiet)))))
+
+(defmethod job-take-in ((job calendars-redo-job))
+  "Put the edits worked out into the calendars' file, or work them out again
+when it changed again meanwhile."
+  (if (calendars-file-job-edits job)
+      (put-into-calendars (calendars-redo-job-change job) job (calendars-redo-job-quiet job)
+                          (calendars-redo-job-then job))
+      (funcall (calendars-redo-job-then job)
+               (if (eq (job-status job) :done) "what goes into it could not be worked out" (job-ending-words job)))))
 
 (defun not-saved-words (put)
   "What to add to a message when PUT, what PUT-INTO-CALENDARS gave, says the
-calendars' file was changed but not saved; else NIL."
-  (case put
-    (:not-saved (format nil "~a not saved: it has changes of yours" (abbreviated-path (sync-file-path))))
-    (:refused (format nil "~a not saved: it changed on disk or cannot be written" (abbreviated-path (sync-file-path))))))
+calendars' file was changed but not saved, or could not be changed; else
+NIL."
+  (cond ((eq put :not-saved) (format nil "~a not saved: it has changes of yours" (abbreviated-path (sync-file-path))))
+        ((eq put :refused)
+         (format nil "~a not saved: it changed on disk or cannot be written" (abbreviated-path (sync-file-path))))
+        ((stringp put) (format nil "~a not written: ~a" (abbreviated-path (sync-file-path)) put))))
 
 (define-record (text-reading-job (:include job) (:constructor make-text-reading-job (buffer text work then))
                                  (:copier nil))
@@ -120,13 +174,6 @@ being done, should it take long enough to be said."
   (let ((job (make-text-reading-job (current-buffer) text work then)))
     (start-job-thread job #'text-reading-work :name "tuatara caldav reading")
     (take-in-soon job 0.2 words)))
-
-(defun account-of (url)
-  "The account of *CALDAV-ACCOUNTS* whose server holds the calendar at
-web address (URL): the one on its host, else the first."
-  (let ((host (nth-value 1 (url-parts url))))
-    (or (find-if (lambda (a) (equal (nth-value 1 (url-parts (getf a :url))) host)) *caldav-accounts*)
-        (first *caldav-accounts*))))
 
 (defparameter *password-command-seconds* 120
   "How long a password command may take: long enough to type a passphrase in
@@ -177,7 +224,10 @@ one, else the keyring's; or a CALDAV-ERROR saying how to give it."
   (subscribed nil :documentation "How many events each subscription of CALDAV-JOB holds, each (NAME . COUNT).")
   (failed nil :documentation "What went wrong in CALDAV-JOB, in words, by account or subscription.")
   (quiet nil
-         :documentation "True when CALDAV-JOB was started on its own, so that it says nothing when nothing changed."))
+         :documentation "True when CALDAV-JOB was started on its own, so that it says nothing when nothing changed.")
+  (idle nil
+        :documentation "True when the calendars' file is as the last sync that had nothing to send left it, so that
+a calendar whose server says nothing changed needs no more of CALDAV-JOB."))
 
 (define-job-words caldav-job
   :doing "Syncing the calendars"
@@ -223,24 +273,52 @@ one when it names none."
         (remove-if-not (lambda (c) (member (getf c :name) names :test #'string-equal)) calendars)
         calendars)))
 
-(defun sync-work (job text)
-  "Sync every account's calendars, TEXT the calendars' file as it was when
-asked, and fetch the subscriptions: JOB's work. What goes wrong with one
-calendar is noted and the others are synced all the same."
-  (let ((sections (calendar-sections text (file-entries text))))
-    (dolist (account *caldav-accounts*)
-      (noting-failure (job (getf account :name))
-        (with-signed-in (account account)
-          (dolist (calendar (chosen-calendars account (account-calendars account)))
-            (job-check-stop)
-            (noting-failure (job (format nil "~a, ~a" (getf account :name) (getf calendar :name)))
-              (let ((pass (sync-calendar account calendar (section-of sections (getf calendar :url)))))
+(defvar *idle-sync* nil
+  "The calendars' buffer and its version as the last sync that had nothing to
+send, wrote nothing into it and failed nowhere left it, (BUFFER . VERSION),
+or NIL.")
+
+(defvar *quiet-calendars* (make-hash-table :test 'equal :synchronized t)
+  "What each calendar agreed with its server at its last sync that ended whole,
+while Tuatara runs, by its address: (CTAG . MISSING), the calendar's tag of
+its contents (ctag) and how many of its events had no entry.")
+
+(defun sync-work (job)
+  "Sync every account's calendars with the calendars' file as it was when
+asked, and fetch the subscriptions (those due, for a sync on its own): JOB's
+work. What goes wrong with one calendar is noted and the others are synced
+all the same. When the file is as the last sync that had nothing to send
+left it, a calendar whose server says nothing changed is done once asked,
+and the file is read only when one did change."
+  (let ((sections :unread))
+    (flet ((sections ()
+             (when (eq sections :unread)
+               (let ((text (noted-calendars-text job))) (setf sections (calendar-sections text (file-entries text)))))
+             sections))
+      (dolist (account *caldav-accounts*)
+        (noting-failure (job (getf account :name))
+          (with-signed-in (account account)
+            (dolist (calendar (chosen-calendars account (account-calendars account)))
+              (job-check-stop)
+              ;; the pass is the job's before it begins: what a sync failing or stopped part way did is kept
+              (let ((pass (calendar-pass-for calendar))
+                    (quiet (and (caldav-job-idle job) (getf calendar :ctag)
+                                (gethash (getf calendar :url) *quiet-calendars*))))
                 (push pass (caldav-job-passes job))
-                (dolist (refusal (calendar-pass-failed pass)) (push refusal (caldav-job-failed job)))))))))
+                (if (and quiet (equal (car quiet) (getf calendar :ctag)))
+                    (setf (calendar-pass-ctag pass) (car quiet)
+                          (calendar-pass-missing pass) (cdr quiet)
+                          (calendar-pass-whole pass) t)
+                    (unwind-protect
+                         (noting-failure (job (format nil "~a, ~a" (getf account :name) (getf calendar :name)))
+                           (sync-calendar account calendar (section-of (sections) (getf calendar :url)) :pass pass))
+                      (dolist (refusal (calendar-pass-failed pass)) (push refusal (caldav-job-failed job)))))))))))
     (dolist (subscription *caldav-subscriptions*)
       (job-check-stop)
-      (noting-failure (job (getf subscription :name))
-        (push (cons (getf subscription :name) (fetch-subscription subscription)) (caldav-job-subscribed job))))
+      (when (or (not (caldav-job-quiet job)) (subscription-due-p subscription))
+        (setf (gethash (getf subscription :url) *subscriptions-asked*) (get-universal-time))
+        (noting-failure (job (getf subscription :name))
+          (push (cons (getf subscription :name) (fetch-subscription subscription)) (caldav-job-subscribed job)))))
     (setf (caldav-job-passes job) (nreverse (caldav-job-passes job)))))
 
 (defun sync-change (job)
@@ -261,16 +339,29 @@ next, (FAILURES . MISSING): said again only when it changes.")
 (defmethod job-take-in ((job caldav-job))
   "Write what the sync fetched into the calendars' file, keep what each calendar
 now agrees with its server, and say what was done."
-  (let ((passes (caldav-job-passes job))
-        (put nil))
+  (if (some #'calendar-pass-edits-p (caldav-job-passes job))
+      (put-into-calendars (sync-change job) job (caldav-job-quiet job) (lambda (put) (sync-taken-in job put)))
+      (sync-taken-in job nil)))
+
+(defun sync-taken-in (job put)
+  "Once what JOB, a sync, fetched is in the calendars' file, PUT what putting it
+there gave (PUT-INTO-CALENDARS): keep what each calendar now agrees with its
+server, and say what was done."
+  (let ((passes (caldav-job-passes job)))
     ;; what each calendar agrees with its server is kept only once it is in the file
-    (handler-case
-        (progn (when (some #'calendar-pass-edits-p passes)
-                 (setf put (put-into-calendars (sync-change job) job (caldav-job-quiet job))))
-               (unless (eq put :refused)
-                 (mapc #'keep-calendar-state passes)))
-      (error (e)
-        (push (format nil "~a not written: ~a" (abbreviated-path (sync-file-path)) e) (caldav-job-failed job))))
+    (if (or (eq put :refused) (stringp put))
+        (when (stringp put) (push (not-saved-words put) (caldav-job-failed job)))
+        (handler-case
+            (progn (mapc #'keep-calendar-state passes)
+                   (dolist (p passes)
+                     (when (calendar-pass-whole p)
+                       (setf (gethash (calendar-pass-url p) *quiet-calendars*)
+                             (cons (calendar-pass-ctag p) (calendar-pass-missing p))))))
+          (error (e) (push (format nil "the calendars' state not kept: ~a" e) (caldav-job-failed job)))))
+    ;; nothing sent, written or failed: the next sync needs the file only for a calendar changed there
+    (setf *idle-sync* (and (eq (job-status job) :done) (null put) (null (caldav-job-failed job))
+                           (notany (lambda (p) (plusp (calendar-pass-sent p))) passes)
+                           (cons (job-buffer job) (first (calendars-file-job-before job)))))
     (let* ((missing (loop for p in passes sum (calendar-pass-missing p)))
            (failed (reverse (caldav-job-failed job)))
            (quiet (caldav-job-quiet job))
@@ -288,7 +379,7 @@ now agrees with its server, and say what was done."
                 (loop for p in passes sum (calendar-pass-fetched p))
                 (some #'calendar-pass-gone passes) (loop for p in passes sum (length (calendar-pass-gone p)))
                 (loop for (name . count) in (caldav-job-subscribed job) append (list name count))
-                (not-saved-words put)
+                (and (not (stringp put)) (not-saved-words put))
                 (and (plusp missing)
                      (list missing (substitute-command-keys "\\[caldav-deleted] deletes them there or puts them back")))
                 failed))
@@ -314,20 +405,19 @@ background."
             (take-in-soon job 0 "Syncing the calendars")
             (message "A sync is running")))))
 
-(defvar *sync-job* nil
-  "The sync running or last run, or NIL.")
-
 (defun start-sync (quiet)
   "Start syncing the calendars in the background, QUIET for a sync on its
 own (CALDAV-JOB), and return its job; NIL, starting none, while a sync runs."
   (unless (and *sync-job* (job-running-p *sync-job*))
     (let* ((buffer (calendars-buffer))
            (job (make-caldav-job buffer quiet)))
-      (setf *sync-job* job)
+      (setf *sync-job* job
+            (caldav-job-idle job) (and *idle-sync* (eq (car *idle-sync*) buffer)
+                                       (eql (cdr *idle-sync*) (buffer-version buffer))))
       (note-calendars-file job buffer)
       (start-job-thread job
                         (lambda (job)
-                          (sync-work job (noted-calendars-text job))
+                          (sync-work job)
                           (when (some #'calendar-pass-edits-p (caldav-job-passes job))
                             (prepare-calendars-change job (sync-change job))))
                         :name "tuatara caldav"))))
@@ -443,33 +533,68 @@ calendar's web address (URL), as (DIRECTORY AGREED URL)."
   :left-words "nothing deleted")
 
 (defmethod job-take-in ((job calendar-delete-job))
-  "Forget the events deleted, and say what was done."
-  (dolist (missing (calendar-delete-job-deleted job))
-    (destructuring-bind (directory agreed url) missing
-      (declare (ignore url))
-      (multiple-value-bind (token events ctag) (read-calendar-state directory)
-        (write-calendar-state directory token (remove (agreed-url agreed) events :key #'agreed-url :test #'string=)
-                              ctag)
-        (ignore-errors (remove-file (path-join directory (agreed-file agreed)))))))
+  "Say what was done."
   (message "~:d event~:p deleted on ~:*~[their servers~;its server~:;their servers~]~@[; failed: ~{~a~^; ~}~]"
            (length (calendar-delete-job-deleted job)) (reverse (calendar-delete-job-failed job)))
   (tell-failures "Events not all deleted on their servers" (reverse (calendar-delete-job-failed job))))
 
+(defun forget-deleted (deleted)
+  "Forget DELETED, events of MISSING-EVENTS deleted on their servers: each
+calendar's state read and written once, without them, and their copies
+removed."
+  (let ((by-directory (make-hash-table :test 'equal)))
+    (dolist (m deleted) (push (second m) (gethash (first m) by-directory)))
+    (maphash (lambda (directory gone)
+               (let ((urls (uid-table gone #'agreed-url)))
+                 (multiple-value-bind (token events ctag) (read-calendar-state directory)
+                   (write-calendar-state directory token
+                                         (remove-if (lambda (e) (gethash (agreed-url e) urls)) events) ctag))
+                 (dolist (a gone) (ignore-errors (remove-file (path-join directory (agreed-file a)))))))
+             by-directory)))
+
 (defun delete-missing-work (job)
-  "Delete on their servers the events of JOB's MISSING, each signed in to its
-account: JOB's work. What goes wrong with one event is noted, in the words
-FAILURE-SAID gives, and the others are deleted all the same."
-  (dolist (m (calendar-delete-job-missing job))
-    (destructuring-bind (directory agreed url) m
-      (declare (ignore directory))
-      (handler-case
-          (with-signed-in (signed (account-of url))
-            (let ((outcome (delete-event signed (agreed-url agreed) (agreed-etag agreed))))
-              (if (eq outcome :done)
-                  (push m (calendar-delete-job-deleted job))
-                  (push (format nil "~a changed on the server since: kept, sync first" (missing-title m))
-                        (calendar-delete-job-failed job)))))
-        (error (e) (push (format nil "~a: ~a" (missing-title m) (failure-said e)) (calendar-delete-job-failed job)))))))
+  "Delete on their servers the events of JOB's MISSING, signed in once to each
+account, and forget those deleted: JOB's work. An event is deleted by the
+account that holds its calendar: the account on its server, or of several
+there, the one whose calendars it is among. What goes wrong with one event is
+noted, in the words FAILURE-SAID gives, and the others are deleted all the
+same."
+  (flet ((failed (m words) (push (format nil "~a: ~a" (missing-title m) words) (calendar-delete-job-failed job))))
+    (let ((left (calendar-delete-job-missing job))
+          ;; why an account on a server shared with others could not be asked, for the events none deleted
+          (why '()))
+      (dolist (account *caldav-accounts*)
+        (let ((here (remove-if-not (lambda (m) (on-account-server-p account (third m))) left))
+              (shared (rest (remove-if-not (lambda (a) (on-account-server-p a (getf account :url)))
+                                           *caldav-accounts*))))
+          (when here
+            (handler-case
+                (with-signed-in (signed account)
+                  (let ((mine (if shared
+                                  ;; another account on this server: only the events of this one's calendars
+                                  (let ((urls (address-table (mapcar (lambda (c) (cons (getf c :url) t))
+                                                                     (account-calendars signed)))))
+                                    (remove-if-not (lambda (m) (gethash (third m) urls)) here))
+                                  here)))
+                    (setf left (set-difference left mine))
+                    (dolist (m mine)
+                      (job-check-stop)
+                      (handler-case
+                          (multiple-value-bind (outcome status)
+                              (delete-event signed (agreed-url (second m)) (agreed-etag (second m)))
+                            (case outcome
+                              (:done (push m (calendar-delete-job-deleted job)))
+                              (:changed (failed m "changed on the server since: kept, sync first"))
+                              (t (failed m (format nil "the server refused its deletion (~a)" status)))))
+                        (error (e) (failed m (failure-said e)))))))
+              (error (e)
+                (if shared
+                    (push (failure-said e) why)
+                    (progn (dolist (m here) (failed m (failure-said e)))
+                           (setf left (set-difference left here)))))))))
+      (dolist (m left)
+        (failed m (format nil "no account of *caldav-accounts* holds its calendar~@[ (~{~a~^; ~})~]" why))))
+    (forget-deleted (calendar-delete-job-deleted job))))
 
 (define-record (calendar-restore-job (:include calendars-file-job)
                                      (:constructor make-calendar-restore-job (buffer missing))
@@ -487,8 +612,10 @@ calendars' file of the events of MISSING (MISSING-EVENTS)."
 
 (defmethod job-take-in ((job calendar-restore-job))
   "Put the entries written into the calendars' file, and say how many."
-  (message "~:d entr~:@p put back~@[; ~a~]" (length (calendar-restore-job-missing job))
-           (not-saved-words (put-into-calendars (restore-change job) job))))
+  (put-into-calendars (restore-change job) job nil
+                      (lambda (put)
+                        (message "~:d entr~:@p put back~@[; ~a~]" (length (calendar-restore-job-missing job))
+                                 (not-saved-words put)))))
 
 (defun restore-change (job)
   "The change to the calendars' file that the entries JOB wrote again make, a function of its text."
@@ -496,16 +623,19 @@ calendars' file of the events of MISSING (MISSING-EVENTS)."
 
 (defun restore-missing-work (job)
   "Write the entries of JOB's MISSING as their servers have them, their rules
-held together to the periods of WITH-PERIODS-TOGETHER: JOB's work."
-  (with-periods-together
+held together to the steps of WITH-STEPS-TOGETHER: JOB's work."
+  (with-steps-together
     (setf (calendar-restore-job-passes job)
           (loop for (directory agreed url) in (calendar-restore-job-missing job)
                 for calendar = (progn (job-check-stop) (agreed-calendar directory agreed))
-                for members = (and calendar (group-of-uid calendar (agreed-uid agreed)))
+                for (members others) = (and calendar (multiple-value-list
+                                                      (entry-groups calendar (agreed-uid agreed))))
                 when members
                   collect (let ((pass (make-calendar-pass url "" directory)))
                             (setf (calendar-pass-incoming pass)
-                                  (list (list (agreed-uid agreed) (event-entry members calendar :level 2) nil)))
+                                  (list (list (agreed-uid agreed)
+                                              (event-entry members calendar :level 2 :others others)
+                                              nil)))
                             pass))))
   (prepare-calendars-change job (restore-change job)))
 
@@ -595,10 +725,11 @@ calendar's heading, or under one of their own at the end."
           ((zerop (calendar-import-job-count job))
            (message "No events in ~a" (abbreviated-path (calendar-import-job-path job))))
           (t
-           (let ((put (put-into-calendars (import-change job) job)))
-             (message "~:d event~:p imported into ~a~:[~; (sent at the next sync)~]~@[; ~a~]"
-                      (calendar-import-job-count job) (abbreviated-path (sync-file-path)) url
-                      (not-saved-words put)))))))
+           (put-into-calendars (import-change job) job nil
+                               (lambda (put)
+                                 (message "~:d event~:p imported into ~a~:[~; (sent at the next sync)~]~@[; ~a~]"
+                                          (calendar-import-job-count job) (abbreviated-path (sync-file-path)) url
+                                          (not-saved-words put))))))))
 
 (defun import-work (job)
   "Read JOB's calendar file as Org entries and work out the change they make
@@ -606,12 +737,14 @@ to the calendars' file: JOB's work. Why it could not be read is kept."
   (let ((path (calendar-import-job-path job)))
     (handler-case
         (progn
-          (dolist (c (icalendar-read (octets-string (file-octets path :limit *icalendar-largest*))))
-            (job-check-stop)
-            (multiple-value-bind (text count) (calendar-entries c)
-              (setf (calendar-import-job-entries job)
-                    (concatenate 'string (or (calendar-import-job-entries job) "") text))
-              (incf (calendar-import-job-count job) count)))
+          ;; the calendars of one file share one bound on the steps their rules take
+          (with-steps-together
+            (dolist (c (icalendar-read (octets-string (file-octets path :limit *icalendar-largest*))))
+              (job-check-stop)
+              (multiple-value-bind (text count) (calendar-entries c)
+                (setf (calendar-import-job-entries job)
+                      (concatenate 'string (or (calendar-import-job-entries job) "") text))
+                (incf (calendar-import-job-count job) count))))
           (when (plusp (calendar-import-job-count job))
             (prepare-calendars-change job (import-change job))))
       (error (e)
@@ -658,9 +791,9 @@ heading of its own, never synced. Read in the background."
 
 (defun export-entries-work (job)
   "Write JOB's entries that say a time as one calendar file at JOB's path,
-their rules held together to the periods of WITH-PERIODS-TOGETHER: JOB's work.
+their rules held together to the steps of WITH-STEPS-TOGETHER: JOB's work.
 Nothing is written when none says a time."
-  (with-periods-together
+  (with-steps-together
     (let ((calendars (loop for e in (calendar-export-job-entries job)
                            for c = (progn (job-check-stop) (ignore-errors (entry-calendar e)))
                            when (and c (some (lambda (x) (or (ical-property-of x "DTSTART")

@@ -46,7 +46,8 @@ In Org files and in the agenda, the keys are under ~C-c s~, which Tuatara labels
 - ~C-c s e~ (=caldav-export=) writes entries as a calendar file. It is bound in
   Org files only.
 
-Every command also runs with ~M-x~ in any buffer. Chapter 4 says what each does.
+Every command but =caldav-export= also runs with ~M-x~ in any buffer;
+=caldav-export= works in Org files only. Chapter 4 says what each does.
 
 ** Where the calendars are kept
 
@@ -79,9 +80,11 @@ were.
 ** Subscriptions
 
 A subscription is a calendar file at an address, public holidays for example. It
-is read into the agenda and never sent back. Each one is fetched at every sync
-and written as an Org file of its own in the cache, which the agenda reads among
-its files.
+is read into the agenda and never sent back. Each one is written as an Org file
+of its own in the cache, which the agenda reads among its files. A sync you ask
+for asks for every subscription, and a sync on its own asks once an hour at
+most. Its server is asked only whether it changed since, and the file is fetched
+and written again only when it did.
 
 #+begin_src lisp
 (setf *caldav-subscriptions*
@@ -90,4 +93,3 @@ its files.
 
 =:name= is what its heading is called and =:url= is its address, which must be
 https.
-

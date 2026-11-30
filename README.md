@@ -22,7 +22,7 @@ what to do when a sync fails.
 
 ## What it needs
 
-- Tuatara 0.90.47 or later.
+- Tuatara 0.90.51 or later.
 - `curl`, which makes every request, and `secret-tool`, which keeps the
   server's password in your desktop's keyring. Most Linux systems have them.
 - A CalDAV server, set up as the manual says.
@@ -64,7 +64,7 @@ On a machine with internet:
 
 ```sh
 git clone https://github.com/Tuatara-Editor/tuatara-caldav
-git -C tuatara-caldav verify-tag "$(git -C tuatara-caldav describe --tags --abbrev=0)"
+git -C tuatara-caldav verify-commit HEAD
 ```
 
 Copy the directory to the other machine, for instance to
@@ -93,7 +93,7 @@ without internet".
 - Radicale and EteSync's etesync-dav: the servers it is used with.
 - curl and secret-tool: how it reaches a server and keeps a password.
 
-## License
+## Licence
 
 GPL-3.0-or-later; see `LICENSE` at the top of this repository.
 

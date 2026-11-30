@@ -1,6 +1,6 @@
 ;;;; caldav.lisp --- The caldav package: the agenda shared with other calendars over CalDAV.
 ;;;; Copyright (C) 2026 Michael A Jones.  GPL-3.0-or-later; see LICENSE.
-;;;; Needs: Tuatara 0.90.47
+;;;; Needs: Tuatara 0.90.51
 ;;;;
 ;;;; One line in the init file loads it: (load-package "caldav").
 
@@ -74,9 +74,11 @@ a minute.
 
 (define-package-setting *caldav-subscriptions* '()
   "Calendar files at an address, read into the agenda and never sent back.
-Public holidays, a team's calendar. Each is fetched at every sync and written
-as an Org file of its own in the cache, the agenda reading it as one of its
-files. Each is a list of keywords and values:
+Public holidays, a team's calendar. Each is written as an Org file of its own
+in the cache, the agenda reading it as one of its files. A sync asked for
+asks for each, a sync on its own once an hour at most, and its server is
+asked only whether it changed since: the file is fetched and written again
+only when it did. Each is a list of keywords and values:
 - :NAME: what its heading is named.
 - :URL: its address (https).
 

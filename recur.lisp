@@ -17,24 +17,40 @@
   "The most occurrences of one rule worked out at once: past them the rest are
 left.")
 
-(defparameter *icalendar-most-periods* 1000000
-  "The most periods of one rule looked through at once, occurrences or not:
-a rule that gives none for that long gives no more.")
+(defparameter *icalendar-most-steps* 1000000
+  "The most steps one rule takes at once, times given or not: a step is a day
+looked at, or for a rule of hours, minutes or seconds a time looked at. A
+rule that gives none for that long gives no more.")
 
-(defparameter *icalendar-most-periods-together* 4000000
-  "The most periods the rules of one calendar file, or of one sync of a
-calendar, look through together: past them no rule gives more times.")
+(defparameter *icalendar-most-steps-together* 4000000
+  "The most steps (*ICALENDAR-MOST-STEPS*) the rules of one calendar file, or
+of one sync of a calendar, take together: past them no rule gives more
+times. Some four million day checks take a few tenths of a second.")
 
-(defvar *recur-periods-left* nil
-  "How many periods the rules worked out now may still look through
-together (*ICALENDAR-MOST-PERIODS-TOGETHER*), or NIL for no such bound.")
+(defvar *recur-steps-left* nil
+  "How many steps the rules worked out now may still take together
+\(*ICALENDAR-MOST-STEPS-TOGETHER*), or NIL for no such bound.")
 
-(defmacro with-periods-together (&body body)
-  "Run BODY with the rules worked out in it looking through at most
-*ICALENDAR-MOST-PERIODS-TOGETHER* periods together; within another, the
-periods are counted against the outer one's."
-  `(let ((*recur-periods-left* (or *recur-periods-left* *icalendar-most-periods-together*)))
-     ,@body))
+(defmacro with-steps-together (&body body)
+  "Run BODY with the rules worked out in it taking at most
+*ICALENDAR-MOST-STEPS-TOGETHER* steps together; within another, the steps
+are counted against the outer one's, in the outer one's own count."
+  (let ((body-function (gensym "BODY")))
+    `(flet ((,body-function () ,@body))
+       (if *recur-steps-left*
+           (,body-function)
+           (let ((*recur-steps-left* *icalendar-most-steps-together*))
+             (,body-function))))))
+
+(defparameter *most-rules* 4
+  "The most rules of recurrence (RRULE) of one component read: Request for
+Comments (RFC) 5545 counsels one, and the rest are passed over.")
+
+(defun rule-properties (component)
+  "COMPONENT's rules of recurrence (RRULE), in the order written, at most
+*MOST-RULES* of them."
+  (let ((all (ical-properties-of component "RRULE")))
+    (subseq all 0 (min (length all) *most-rules*))))
 
 (defparameter *recur-levels* '(:secondly 0 :minutely 1 :hourly 2 :daily 3 :weekly 4 :monthly 5 :yearly 6)
   "A rule's frequencies by the size of their periods, smallest 0.")
@@ -113,8 +129,9 @@ period's year."
 universal times (UNIVERSAL of each local time) are at FROM or after and
 before TO: a list of local times in order. DATE true when START is a date
 alone, so every occurrence's time of day is 0. COUNT and UNTIL count from
-START; at most MOST are given, *ICALENDAR-MOST-PERIODS* periods looked
-through, and no more than *RECUR-PERIODS-LEFT* when it is set. A rule with a
+START; at most MOST are given, *ICALENDAR-MOST-STEPS* steps taken, and no
+more than *RECUR-STEPS-LEFT* when it is set. A yearly rule of some months
+looks through those months' days alone. A rule with a
 COUNT and no BY- part, one time to each period, starts at the period of FROM,
 the times before it counted, not looked through."
   (let* ((freq (ical-recur-freq recur))
@@ -194,7 +211,7 @@ the times before it counted, not looked through."
                                           when (< -1 index n) collect (aref vector index)))
                                    #'<))))
                      (period-set (k)
-                       ;; the period's times and its first local time, two values
+                       ;; the period's times, its first local time and the steps it took, three values
                        (if unit
                            (let* ((at (+ base (* k interval unit)))
                                   (day (floor at 86400)))
@@ -207,7 +224,8 @@ the times before it counted, not looked through."
                                                            :month-days by-month-day
                                                            :week-days week-days)
                                               (times-of day h (and (<= level 1) m) (and (= level 0) s)))
-                                         at))))
+                                         at
+                                         1))))
                            (multiple-value-bind (first days year) (recur-period-days freq
                                                                                      (if (eq freq :weekly)
                                                                                          week-start-day
@@ -217,15 +235,24 @@ the times before it counted, not looked through."
                                                                                      recur
                                                                                      year0
                                                                                      month0)
-                             (values (loop for day from first below (+ first days)
-                                           when (day-allowed recur
-                                                             day
-                                                             year
-                                                             by-day
-                                                             :month-days by-month-day
-                                                             :week-days week-days)
-                                             nconc (times-of day nil nil nil))
-                                     (* 86400 first)))))
+                             (flet ((allowed (from below)
+                                      (loop for day from from below below
+                                            when (day-allowed recur
+                                                              day
+                                                              year
+                                                              by-day
+                                                              :month-days by-month-day
+                                                              :week-days week-days)
+                                              nconc (times-of day nil nil nil))))
+                               (if (and (eq freq :yearly) by-month (not (ical-recur-by-week-no recur)))
+                                   ;; the days of the months the rule allows, no others looked at
+                                   (loop for m in by-month
+                                         for month-first = (day-number year m 1)
+                                         for length = (month-length year m)
+                                         nconc (allowed month-first (+ month-first length)) into set
+                                         sum length into steps
+                                         finally (return (values set (* 86400 first) steps)))
+                                   (values (allowed first (+ first days)) (* 86400 first) days))))))
                      (one-a-period-p ()
                        ;; each period gives one time, so a count of times is a count of periods
                        (and (member freq '(:secondly :minutely :hourly :daily :weekly))
@@ -250,12 +277,15 @@ the times before it counted, not looked through."
                 (when (take start) (return-from expanding))
                 (when (and count (>= counted count)) (return-from expanding))
                 (loop with first = (first-period)
+                      with steps-left = *icalendar-most-steps*
                       initially (when (and count (> first 1)) (incf counted (1- first)))
                       for k from first
-                      repeat *icalendar-most-periods*
-                      do (when *recur-periods-left*
-                           (when (minusp (decf *recur-periods-left*)) (return-from expanding)))
-                         (multiple-value-bind (set period-start) (period-set k)
+                      ;; no steps left together: no period begun
+                      do (when (and *recur-steps-left* (minusp *recur-steps-left*)) (return-from expanding))
+                         (multiple-value-bind (set period-start steps) (period-set k)
+                           (when (minusp (decf steps-left steps)) (return-from expanding))
+                           (when *recur-steps-left*
+                             (when (minusp (decf *recur-steps-left* steps)) (return-from expanding)))
                            (when (> period-start high) (return-from expanding))
                            (dolist (local (picked set))
                              (when (> local start)

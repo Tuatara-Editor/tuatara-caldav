@@ -136,4 +136,3 @@ computers it uses the =https://...ts.net/= address.
 - iPhone and iPad: the Tailscale app, then Settings, Calendar, Accounts, Add
   Account, Other, Add CalDAV Account.
 - Phones with EteSync: the EteSync app itself. etesync-dav is for computers.
-

@@ -200,22 +200,33 @@ NIL for every such weekday and WEEKDAY 0 for Sunday."
   (freq :daily :type keyword
                :documentation "The frequency of ICAL-RECUR, one of :SECONDLY :MINUTELY :HOURLY :DAILY :WEEKLY
 :MONTHLY :YEARLY.")
-  (interval 1 :type (integer 1) :documentation "ICAL-RECUR repeats every INTERVALth period of its frequency.")
-  (count nil :documentation "How many times ICAL-RECUR occurs in all, or NIL.")
-  (until nil :documentation "The ICAL-TIME ICAL-RECUR ends at, or NIL.")
+  (interval 1 :type (integer 1)
+              :documentation "Which of the periods of ICAL-RECUR's frequency it gives times in: every one for 1,
+every other for 2.")
+  (count nil :documentation "How many times ICAL-RECUR gives in all, the first time counted, or NIL.")
+  (until nil :documentation "The last time ICAL-RECUR may give, an ICAL-TIME, or NIL.")
   (by-second nil :documentation "The seconds of the minute ICAL-RECUR occurs at, a list of numbers.")
   (by-minute nil :documentation "The minutes of the hour ICAL-RECUR occurs at, a list of numbers.")
   (by-hour nil :documentation "The hours of the day ICAL-RECUR occurs at, a list of numbers.")
   (by-day nil
           :documentation "The weekdays ICAL-RECUR occurs on, a list of (ORDINAL . WEEKDAY), ORDINAL NIL for every
 such weekday and WEEKDAY 0 for Sunday.")
-  (by-month-day nil :documentation "The days of the month ICAL-RECUR occurs on, a list of numbers.")
-  (by-year-day nil :documentation "The days of the year ICAL-RECUR occurs on, a list of numbers.")
-  (by-week-no nil :documentation "The weeks of the year ICAL-RECUR occurs in, a list of numbers.")
+  (by-month-day nil
+                :documentation "The days of the month ICAL-RECUR occurs on, a list of numbers, below 0 from the
+month's end.")
+  (by-year-day nil
+               :documentation "The days of the year ICAL-RECUR occurs on, a list of numbers, below 0 from the year's
+end.")
+  (by-week-no nil
+              :documentation "The weeks of the year ICAL-RECUR occurs in, a list of numbers, below 0 from the year's
+end.")
   (by-month nil :documentation "The months ICAL-RECUR occurs in, a list of numbers.")
   (by-set-pos nil
-              :documentation "The positions within each set of occurrences ICAL-RECUR keeps, a list of numbers.")
-  (week-start 1 :documentation "The weekday ICAL-RECUR's weeks begin on, Monday (1) unless the rule says."))
+              :documentation "The positions within each set of occurrences ICAL-RECUR keeps, a list of numbers,
+below 0 from the last.")
+  (week-start 1
+              :documentation "The weekday ICAL-RECUR's weeks begin on, 0 for Sunday: Monday (1) unless the rule
+says."))
 
 (defparameter *recur-weekdays* #("SU" "MO" "TU" "WE" "TH" "FR" "SA")
   "The weekdays as a rule of recurrence writes them, Sunday first, by WEEKDAY's
@@ -313,34 +324,8 @@ rule, or has a part out of its range. Parts it does not know are left out."
           (ical-recur-by-set-pos recur)
           (and (/= 1 (ical-recur-week-start recur)) (aref *recur-weekdays* (ical-recur-week-start recur)))))
 
-(setf (documentation 'make-ical-time 'function) "An ICAL-TIME of DAY (a day number), SECOND into it, NIL
-for a date alone, and ZONE: :UTC, the name in a time zone identifier (TZID), or NIL for a floating time."
-      (documentation 'ical-time-p 'function) "True when the object given is an ICAL-TIME."
-      (documentation 'ical-time-day 'function) "The day of an ICAL-TIME, a day number as DAY-NUMBER counts."
-      (documentation 'ical-time-second 'function) "The seconds into its day of an ICAL-TIME, or NIL for a date alone."
-      (documentation 'ical-time-zone 'function)
-      "The zone of an ICAL-TIME: :UTC, a TZID's name, or NIL for a floating time."
+(setf (documentation 'make-ical-time 'function)
+      "An ICAL-TIME of DAY (a day number), SECOND into it, NIL for a date alone, and ZONE: :UTC, the name in a time
+zone identifier (TZID), or NIL for a floating time."
       (documentation 'make-ical-recur 'function)
-      "An ICAL-RECUR of FREQ and the parts given by their keywords, each as ICAL-RECUR says."
-      (documentation 'ical-recur-p 'function) "True when the object given is an ICAL-RECUR."
-      (documentation 'ical-recur-freq 'function)
-      "A rule's frequency: :SECONDLY, :MINUTELY, :HOURLY, :DAILY, :WEEKLY, :MONTHLY or :YEARLY."
-      (documentation 'ical-recur-interval 'function)
-      "Which of a rule's periods it gives times in: every one for 1, every other for 2."
-      (documentation 'ical-recur-count 'function) "How many times a rule gives in all, the first time counted, or NIL."
-      (documentation 'ical-recur-until 'function) "The last time a rule may give, an ICAL-TIME, or NIL."
-      (documentation 'ical-recur-by-second 'function) "The seconds of the minute a rule's BYSECOND gives, or NIL."
-      (documentation 'ical-recur-by-minute 'function) "The minutes of the hour a rule's BYMINUTE gives, or NIL."
-      (documentation 'ical-recur-by-hour 'function) "The hours of the day a rule's BYHOUR gives, or NIL."
-      (documentation 'ical-recur-by-day 'function)
-      "The weekdays a rule's BYDAY gives, a list of (ORDINAL . WEEKDAY), or NIL."
-      (documentation 'ical-recur-by-month-day 'function)
-      "The days of the month a rule's BYMONTHDAY gives, below 0 from the month's end, or NIL."
-      (documentation 'ical-recur-by-year-day 'function)
-      "The days of the year a rule's BYYEARDAY gives, below 0 from the year's end, or NIL."
-      (documentation 'ical-recur-by-week-no 'function)
-      "The weeks of the year a rule's BYWEEKNO gives, below 0 from the year's end, or NIL."
-      (documentation 'ical-recur-by-month 'function) "The months a rule's BYMONTH gives, or NIL."
-      (documentation 'ical-recur-by-set-pos 'function)
-      "Which of each period's times a rule's BYSETPOS keeps, below 0 from the last, or NIL."
-      (documentation 'ical-recur-week-start 'function) "The weekday a rule's weeks begin on, 0 for Sunday.")
+      "An ICAL-RECUR of FREQ and the parts given by their keywords, each as the reader of its name says.")

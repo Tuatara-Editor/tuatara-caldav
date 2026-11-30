@@ -12,7 +12,11 @@ every minute, in the background. Nothing is said unless something changed or
 failed. A failure is told once, not again every minute while it lasts.
 
 A sync that finds nothing changed costs one request for each account's
-calendars, and reads and writes nothing on your drive.
+calendars, and leaves the calendars' file and what is kept apart from it as they
+were. When the file is as the last sync left it, it is not even read. Each
+request still passes curl's answer through a private directory in the cache,
+made and deleted at once, and an account with a =:password-command= runs that
+command at each sync.
 
 =*caldav-minutes*= sets how often. Give minutes, or words such as ="30m"= or
 ="1h"=. It is never more often than once a minute. Give =nil=, or 0 or less, to
@@ -76,8 +80,8 @@ background.
 calendars, or under a heading of its own.
 
 ~C-c s e~ (=caldav-export=) writes the entry at point and those under it, or the
-entries selected, as a calendar file, in the background. It is bound in Org
-files only.
+entries selected, as a calendar file, in the background. It works in Org files
+only.
 
 ** A new event
 
@@ -94,4 +98,3 @@ description block's two lines. Write the description there, or nothing.
 The =#+name: description= line marks the block as the description, so leave it
 as it is. A location or description left blank is none, and nothing is sent for
 it.
-

@@ -71,25 +71,29 @@ seconds (whole days for a date): three values; NIL when it has no start."
 
 (defun uid-groups (calendar &optional (kinds *event-kinds*))
   "The components of CALENDAR of KINDS by unique identifier (UID), in the order
-first met: a list of lists, each the one recurring first and those changing its
-occurrences after."
-  ;; each UID's (MASTERS . CHANGES), both in reverse, put in order once at the end
+first met: a list of lists, each an event or a task and those changing its
+occurrences after it. A further component of a UID that changes no
+occurrence, which no calendar should hold, is a group of its own after the
+UID's."
+  ;; each UID's (MASTER CHANGES OTHERS), the last two in reverse, put in order once at the end
   (let ((groups (make-hash-table :test 'equal)) (order '()))
     (dolist (c (ical-components-of calendar))
       (when (member (ical-component-name c) kinds :test #'string-equal)
         (let* ((uid (or (ical-value-of c "UID") c))
                (group (or (gethash uid groups)
-                          (progn (push uid order) (setf (gethash uid groups) (cons '() '()))))))
-          (if (ical-property-of c "RECURRENCE-ID")
-              (push c (cdr group))
-              (push c (car group))))))
+                          (progn (push uid order) (setf (gethash uid groups) (list nil '() '()))))))
+          (cond ((ical-property-of c "RECURRENCE-ID") (push c (second group)))
+                ((null (first group)) (setf (first group) c))
+                (t (push c (third group)))))))
     (loop for uid in (nreverse order)
-          for (masters . changes) = (gethash uid groups)
-          collect (append masters (nreverse changes)))))
+          for (master changes others) = (gethash uid groups)
+          collect (if master (cons master (nreverse changes)) (nreverse changes))
+          nconc (mapcar #'list (nreverse others)))))
 
-(defun group-of-uid (calendar uid)
-  "The components of CALENDAR of unique identifier (UID) (UID-GROUPS), or NIL."
-  (find uid (uid-groups calendar) :key (lambda (members) (ical-value-of (first members) "UID")) :test #'equal))
+(defun group-of-uid (calendar uid &optional (groups (uid-groups calendar)))
+  "The components of CALENDAR of unique identifier (UID) (UID-GROUPS), or NIL;
+GROUPS, when given, are CALENDAR's groups worked out already."
+  (find uid groups :key (lambda (members) (ical-value-of (first members) "UID")) :test #'equal))
 
 (defun calendar-events (calendar)
   "The events and tasks of CALENDAR (*EVENT-KINDS*), in the order written."
@@ -136,7 +140,7 @@ once by the caller."
                              (universal (if date #'identity (lambda (local) (zone-universal-time start-zone local))))
                              (window-from (if date (- local-from length) (- from length 1)))
                              (window-to (if date local-to to))
-                             (rules (loop for p in (ical-properties-of master "RRULE")
+                             (rules (loop for p in (rule-properties master)
                                           for r = (read-ical-recur (ical-property-value p) (ical-time-zone start))
                                           when r collect r))
                              (local-of (lambda (time) (local-in time start-zone zones zone)))
@@ -192,14 +196,3 @@ once by the caller."
     (sort found #'< :key (lambda (o) (if (ical-occurrence-whole-day o)
                                          (zone-universal-time zone (* 86400 (ical-occurrence-start o)))
                                          (ical-occurrence-start o))))))
-
-(setf (documentation 'ical-occurrence-p 'function) "True when the object given is an ICAL-OCCURRENCE."
-      (documentation 'ical-occurrence-start 'function)
-      "When an occurrence begins: a universal time, or a day number for one of whole days."
-      (documentation 'ical-occurrence-end 'function)
-      "When an occurrence ends: a universal time, or for one of whole days the day after its last."
-      (documentation 'ical-occurrence-whole-day 'function) "True when an occurrence is of whole days."
-      (documentation 'ical-occurrence-component 'function)
-      "The component an occurrence comes from: the one changing it, for an occurrence changed."
-      (documentation 'ical-occurrence-recurrence-id 'function)
-      "An occurrence's time as its rule gave it, an ICAL-TIME, or NIL for a component that does not recur.")
