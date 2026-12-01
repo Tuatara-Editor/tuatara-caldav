@@ -27,10 +27,6 @@
 (defparameter *conflict-tag* "conflict"
   "The tag of your copy of an entry whose event changed on the server too.")
 
-(defparameter *cancel-keywords* '("CANCELLED" "CANCELED")
-  "The keywords of an entry cancelled here, as Org's cancelling writes them:
-its event is deleted on the server at the next sync.")
-
 ;;; Where things are kept
 
 (defun sync-file-path ()
@@ -58,11 +54,14 @@ file system, whatever the script of TEXT."
 address (URL) last agreed with its server."
   (private-state-directory (format nil "calendars/~a/" (safe-name url))))
 
-(defun subscription-path (subscription)
-  "The Org file SUBSCRIPTION, a plist of *CALDAV-SUBSCRIPTIONS*, is written
-into, in the cache."
+(defun subscription-file (subscription ending)
+  "A file of SUBSCRIPTION, a plist of *CALDAV-SUBSCRIPTIONS*, in the cache, its
+name ending in ENDING: \"org\" for the Org file it is written into, \"answer\"
+for what its server said of the copy written there. Named by its name and a
+hash of its address, so that two subscriptions of one name keep files apart."
   (path-join (private-cache-directory "caldav/subscriptions/")
-             (format nil "~a.org" (safe-name (getf subscription :name)))))
+             (format nil "~a-~36r.~a"
+                     (safe-name (getf subscription :name)) (string-hash (or (getf subscription :url) "")) ending)))
 
 (defvar *agenda-paths* nil
   "The paths of the calendars' file and the subscriptions' files there, worked
@@ -78,7 +77,8 @@ settings change or a few seconds have gone."
     (unless (and kept (equal (first kept) settings) (< (- (get-universal-time) (second kept)) 5))
       (setf kept (list* settings (get-universal-time)
                         (remove-if-not (lambda (path) (ignore-errors (path-kind path)))
-                                       (cons (sync-file-path) (mapcar #'subscription-path *caldav-subscriptions*))))
+                                       (cons (sync-file-path)
+                                             (mapcar (lambda (s) (subscription-file s "org")) *caldav-subscriptions*))))
             *agenda-paths* kept))
     (cddr kept)))
 
@@ -380,9 +380,9 @@ changed."
                           (calendar-pass-ctag pass))))
 
 (defun cancelled-entry-p (entry)
-  "True when ENTRY was cancelled here: its keyword one of *CANCEL-KEYWORDS*."
+  "True when ENTRY was cancelled here: its keyword one of *ORG-CANCEL-KEYWORDS*."
   (let ((keyword (agenda-entry-get entry :todo)))
-    (and keyword (member keyword *cancel-keywords* :test #'string=) t)))
+    (and keyword (member keyword *org-cancel-keywords* :test #'string=) t)))
 
 (defun entry-text (entry)
   "ENTRY's own text."
@@ -744,19 +744,13 @@ time, by its address.")
   (let ((asked (gethash (getf subscription :url) *subscriptions-asked*)))
     (or (null asked) (>= (- now asked) (* 60 *subscription-minutes*)))))
 
-(defun subscription-answer-path (subscription)
-  "The file beside SUBSCRIPTION's Org file that keeps what its server said of
-the copy written there."
-  (path-join (private-cache-directory "caldav/subscriptions/")
-             (format nil "~a.answer" (safe-name (getf subscription :name)))))
-
 (defun subscription-answer (subscription)
   "What SUBSCRIPTION's server said of the copy written in its Org file, a plist:
 :ETAG, its entity tag, :MODIFIED, when it last changed, as the server wrote
 them, and :COUNT, how many events it holds. NIL when nothing is kept of it
 at its address, or its Org file is not there."
-  (let ((text (ignore-errors (file-text (subscription-answer-path subscription) :limit 4096))))
-    (when (and text (ignore-errors (path-kind (subscription-path subscription))))
+  (let ((text (ignore-errors (file-text (subscription-file subscription "answer") :limit 4096))))
+    (when (and text (ignore-errors (path-kind (subscription-file subscription "org"))))
       (let ((answer '()))
         (dolist (line (uiop:split-string text :separator (string #\Newline)))
           (let ((tab (position #\Tab line)))
@@ -769,7 +763,7 @@ at its address, or its Org file is not there."
         (and (equal (getf answer :url) (field (getf subscription :url))) (getf answer :count) answer)))))
 
 (defun subscription-answer-text (subscription etag modified count)
-  "The text of SUBSCRIPTION-ANSWER-PATH for SUBSCRIPTION whose server gave the
+  "The text of the answer file (SUBSCRIPTION-FILE) of SUBSCRIPTION whose server gave the
 entity tag ETAG and the time of its last change MODIFIED (or NIL), holding
 COUNT events."
   (with-output-to-string (out)
@@ -779,7 +773,7 @@ COUNT events."
 
 (defun fetch-subscription (subscription &key (zone (system-time-zone)) (now (get-universal-time)))
   "Fetch SUBSCRIPTION, a calendar file at an address, and write it as its Org
-file in the cache (SUBSCRIPTION-PATH); how many events it holds. Its server is
+file in the cache (SUBSCRIPTION-FILE); how many events it holds. Its server is
 asked whether it changed since the copy written (If-None-Match,
 If-Modified-Since): unchanged, nothing is fetched or written; changed, its
 file is written only when its text differs."
@@ -799,7 +793,7 @@ file is written only when its text differs."
                                (multiple-value-bind (written n) (calendar-entries c :level 2 :zone zone :now now)
                                  (write-string written out)
                                  (incf count n))))))
-                (path (subscription-path subscription))
+                (path (subscription-file subscription "org"))
                 (org (format nil
                              "#+title: ~a~%~
                               # Made by caldav from ~a: written again when it changes, so changed here only until ~
@@ -810,6 +804,6 @@ file is written only when its text differs."
                                                   (cdr (assoc "last-modified" headers :test #'string=)) count)))
            (unless (equal org (ignore-errors (file-text path :limit (* 4 *icalendar-largest*))))
              (replace-file path org))
-           (unless (equal answer (ignore-errors (file-text (subscription-answer-path subscription) :limit 4096)))
-             (replace-file (subscription-answer-path subscription) answer))
+           (unless (equal answer (ignore-errors (file-text (subscription-file subscription "answer") :limit 4096)))
+             (replace-file (subscription-file subscription "answer") answer))
            count))))))

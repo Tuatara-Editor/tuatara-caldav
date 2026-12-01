@@ -39,8 +39,11 @@ WebDAV (CalDAV): what went wrong, in words."))
 
 (defun url-parts (url)
   "The scheme (http or https, in small letters), the host with its port, and
-the rest (its path, at least /), as three values; NIL when it is no web address."
-  (multiple-value-bind (match groups) (cl-ppcre:scan-to-strings "^(?i)(https?)://([^/?#\\s]+)([^\\s]*)$" url)
+the rest (its path, at least /), as three values; NIL when it is no web address,
+and when it names a user before its host (https://name@host/), whose host one
+program could read one way and another another."
+  (multiple-value-bind (match groups)
+      (cl-ppcre:scan-to-strings "^(?i)(https?)://([^/?#@\\s]+)((?:[/?#][^\\s]*)?)$" url)
     (and match (values (string-downcase (aref groups 0)) (aref groups 1)
                        (if (plusp (length (aref groups 2))) (aref groups 2) "/")))))
 
@@ -54,10 +57,10 @@ a 0 or hexadecimal after 0x, the last filling the octets left
       (let ((numbers (loop for part in parts
                            for n = (cond ((zerop (length part)) nil)
                                          ((and (> (length part) 2) (string-equal "0x" part :end2 2))
-                                          (ignore-errors (parse-integer part :start 2 :radix 16)))
+                                          (whole-number part :start 2 :radix 16 :most-digits 8))
                                          ((and (> (length part) 1) (char= (char part 0) #\0))
-                                          (ignore-errors (parse-integer part :start 1 :radix 8)))
-                                         ((every #'digit-char-p part) (parse-integer part)))
+                                          (whole-number part :start 1 :radix 8 :most-digits 11))
+                                         ((every #'digit-char-p part) (whole-number part :most-digits 10)))
                            unless (and n (>= n 0)) return nil
                            collect n)))
         (when (and numbers
@@ -128,7 +131,7 @@ server elsewhere cannot have a request sent to a service here."
   "The hypertext reference (HREF), an address a server gave in answer to BASE,
 made whole: as it is when it has a scheme, on BASE's host when it begins with /,
 else beside BASE's path."
-  (cond ((url-parts href) href)
+  (cond ((cl-ppcre:scan "^[A-Za-z][A-Za-z0-9+.-]*:" href) href)
         (t (multiple-value-bind (scheme host path) (url-parts base)
              (if (uiop:string-prefix-p "/" href)
                  (format nil "~a://~a~a" scheme host href)
@@ -246,7 +249,10 @@ to this machine only from it (REDIRECT-ALLOWED-P), and with ACCOUNT's password
 only to its own server: three values, the answer's status, its headers and its
 body, and the address answering as a fourth."
   (unless (url-allowed-p url)
-    (caldav-fail "~a is not https, nor on this machine: not reached" url))
+    (caldav-fail (if (url-parts url)
+                     "~a is not https, nor on this machine: not reached"
+                     "~a is no address of the form https://host/path: not reached")
+                 url))
   ;; an account's password goes to its own server alone, whatever an answer names
   (when (and (getf account :user) (getf account :url) (not (on-account-server-p account url)))
     (caldav-fail "~a is not on the server of ~a: not reached with its password" url (getf account :name)))

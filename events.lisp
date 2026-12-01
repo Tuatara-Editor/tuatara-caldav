@@ -929,9 +929,8 @@ sequence number."
                       (and description (make-ical-property "DESCRIPTION" (content-text-escaped description)))
                       (ical-time-property "DTSTAMP" stamp)
                       (and sequence
-                           (make-ical-property "SEQUENCE"
-                                               (princ-to-string (1+ (or (ignore-errors (parse-integer sequence))
-                                                                        0)))))))))))
+                           (make-ical-property
+                            "SEQUENCE" (princ-to-string (1+ (or (whole-number sequence :most-digits 10) 0)))))))))))
 
 (defun entry-task-components (entry uid agreed zone said status-of)
   "The task (VTODO) ENTRY, a TODO with a deadline and no other time, says,

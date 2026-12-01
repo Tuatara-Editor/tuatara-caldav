@@ -253,7 +253,7 @@ rule, or has a part out of its range. Parts it does not know are left out."
                (if (> (length words) (* 2 (1+ (- high low))))
                    :bad
                    (or (once-each (loop for word in words
-                                        for n = (ignore-errors (parse-integer word))
+                                        for n = (whole-number word :most-digits 9)
                                         if (and n (or (<= low n high) (and negative (<= (- high) n (- low))))) collect n
                                           else do (return-from numbers :bad)))
                        :bad))))
@@ -269,9 +269,9 @@ rule, or has a part out of its range. Parts it does not know are left out."
                      (setf (getf parts name) value)))
               (cond ((string= key "FREQ") (setf freq (cdr (assoc text *recur-frequencies* :test #'string-equal))))
                     ((string= key "INTERVAL")
-                     (let ((n (ignore-errors (parse-integer text)))) (put :interval (if (and n (plusp n)) n :bad))))
+                     (let ((n (whole-number text :most-digits 10))) (put :interval (if (and n (plusp n)) n :bad))))
                     ((string= key "COUNT")
-                     (let ((n (ignore-errors (parse-integer text)))) (put :count (if (and n (plusp n)) n :bad))))
+                     (let ((n (whole-number text :most-digits 10))) (put :count (if (and n (plusp n)) n :bad))))
                     ((string= key "UNTIL") (put :until (or (read-ical-time text zone) :bad)))
                     ((string= key "BYSECOND") (put :by-second (numbers text 0 60 :negative nil)))
                     ((string= key "BYMINUTE") (put :by-minute (numbers text 0 59 :negative nil)))
@@ -292,8 +292,7 @@ rule, or has a part out of its range. Parts it does not know are left out."
                                                   for size = (length word)
                                                   for day = (and (>= size 2) (weekday (subseq word (- size 2))))
                                                   for ordinal = (and (> size 2)
-                                                                     (ignore-errors
-                                                                      (parse-integer word :end (- size 2))))
+                                                                     (whole-number word :end (- size 2) :most-digits 9))
                                                   if (and day (or (= size 2) (and ordinal (<= 1 (abs ordinal) 53))))
                                                     collect (cons (and (> size 2) ordinal) day)
                                                   else do (return :bad))))

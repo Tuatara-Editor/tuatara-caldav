@@ -62,5 +62,8 @@ server=, =Could not resolve host=, =Operation timed out=).
   this device (=tailscale status=).
 - =is not https, nor on this machine=: an =http://= address of another computer.
   Use its =https://...ts.net/= address (chapter 2, B, step 7).
+- =is no address of the form https://host/path=: the address names a user
+  before its host (=https://you@host/=). Take the user out; it goes in =:user=.
+  A server that sends a request on to such an address is not followed.
 - =says no calendars=: make a calendar first, in chapter 2 B step 4 or in
   EteSync.

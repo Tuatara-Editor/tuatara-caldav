@@ -171,8 +171,8 @@ components deeper than *ICALENDAR-DEEPEST*."
                   (unless (and component (string-equal (ical-component-name component) (ical-property-value property)))
                     (error 'icalendar-error
                            :text (format nil "END:~a closes ~:[nothing~;~:*~a~]" (ical-property-value property)
-                                                          (and component (ical-component-name component)))
-                                            :line number))
+                                         (and component (ical-component-name component)))
+                           :line number))
                   (setf (ical-component-properties component) (nreverse (ical-component-properties component))
                         (ical-component-components component) (nreverse (ical-component-components component)))
                   (if open

@@ -9,14 +9,6 @@
   "The buffer of the calendars' file, read when it is not open, never shown."
   (visit-file (sync-file-path)))
 
-(defun rope-text (rope)
-  "ROPE's whole text as a string, made on the thread that asks, raw bytes as
-their characters (U+DC80..U+DCFF)."
-  (let* ((length (rope-octet-length rope))
-         (octets (make-array length :element-type '(unsigned-byte 8))))
-    (rope-copy-into rope 0 length octets)
-    (octets-string octets)))
-
 (define-record (calendars-file-job (:include job) (:copier nil))
   "A job that puts what it works out into the calendars' file when it is taken in."
   (before nil
@@ -37,7 +29,7 @@ it copies nothing."
   "The text of the calendars' file as NOTE-CALENDARS-FILE took it down in JOB,
 as a string, made the first time it is asked for. On JOB's own thread."
   (let ((before (calendars-file-job-before job)))
-    (or (third before) (setf (third before) (rope-text (second before))))))
+    (or (third before) (setf (third before) (rope-string (second before))))))
 
 (defun prepare-calendars-change (job change)
   "On JOB's own thread, work out the edits that CHANGE, a function of the text of
@@ -162,7 +154,7 @@ thread, and THEN, a function of what WORK gave, asks on the editor's."
 
 (defun text-reading-work (job)
   "Work out what JOB, a TEXT-READING-JOB, is for from its text: JOB's work."
-  (setf (text-reading-job-found job) (funcall (text-reading-job-work job) (rope-text (text-reading-job-text job)))
+  (setf (text-reading-job-found job) (funcall (text-reading-job-work job) (rope-string (text-reading-job-text job)))
         (text-reading-job-done job) t))
 
 (defun with-text-read (text words work then)
@@ -385,7 +377,7 @@ server, and say what was done."
                 failed))
       (tell-failures "Calendars not all synced" new-failures))))
 
-(define-command caldav-sync ()
+(define-command caldav-sync (:cursors :once)
   "Sync the calendars of your Calendaring Extensions to WebDAV (CalDAV) accounts
 \(*caldav-accounts*) with the calendars' Org file (*caldav-file*), a heading
 each: what changed in an entry here is sent, what changed on the server is
@@ -474,7 +466,7 @@ there is none to do."
            (reverse (calendar-list-job-failed job)))
   (tell-failures "Calendars not listed" (reverse (calendar-list-job-failed job))))
 
-(define-command caldav-calendars ()
+(define-command caldav-calendars (:cursors :once)
   "Say the calendars each account of *caldav-accounts* has, by the
 names its :CALENDARS takes, and which of them are synced: a way to see that
 Tuatara reaches the server, and what it finds there. In the background."
@@ -639,7 +631,7 @@ held together to the steps of WITH-STEPS-TOGETHER: JOB's work."
                             pass))))
   (prepare-calendars-change job (restore-change job)))
 
-(define-command caldav-deleted ()
+(define-command caldav-deleted (:cursors :once)
   "Delete on their servers the events whose entries were deleted from the
 calendars' file, after asking; or, answered no, put their entries back as
 the server has them, written in the background. The calendars' file and the
@@ -750,7 +742,7 @@ to the calendars' file: JOB's work. Why it could not be read is kept."
       (error (e)
         (setf (calendar-import-job-failed job) (format nil "~a not imported: ~a" (abbreviated-path path) e))))))
 
-(define-command caldav-import ()
+(define-command caldav-import (:cursors :once)
   "Read a calendar file (.ics) into the calendars' file: under one of your
 calendars, whose server gets its events at the next sync, or under a
 heading of its own, never synced. Read in the background."
@@ -826,7 +818,7 @@ POINT, an octet position, and those under it."
                                      while (> (agenda-entry-get e :level) (agenda-entry-get here :level))
                                      collect e)))))))
 
-(define-command caldav-export ()
+(define-command caldav-export (:cursors :once)
   "Write the entry at point and those under it, or the entries selected, as
 a calendar file (.ics) other calendars read: their times, title, place,
 tags and description. The entries are read and written in the background."
@@ -856,7 +848,7 @@ tags and description. The entries are read and written in the background."
 in that order, then the description written between the block's two lines,
 where point is.")
 
-(define-command caldav-event-new ()
+(define-command caldav-event-new (:cursors :once)
   "Write a new event for one of your calendars: choose the calendar (when there
 is more than one), then give its title, its place (RET for none) and its time in
 the calendar. A form opens with point in its description: write it there, or

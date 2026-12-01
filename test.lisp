@@ -1905,8 +1905,9 @@ never gives a time (the 30th of February), their UIDs numbered from FIRST."
                                                              :zone (cs-zone) :now (cs-now))))
           (is = 10 count)
           (true (<= checks (+ 50000 366)))
-          (dolist (path (list (caldav::subscription-path '(:name "Feed"))
-                              (caldav::subscription-answer-path '(:name "Feed"))))
+          (dolist (path (list (caldav::subscription-file '(:name "Feed" :url "https://cal.example.invalid/f.ics") "org")
+                              (caldav::subscription-file '(:name "Feed" :url "https://cal.example.invalid/f.ics")
+                                                         "answer")))
             (ignore-errors (tuatara:remove-file path)))))))
   ;; a time zone's observance of many rules: a few of them read
   (let ((zone (first (caldav::ical-components-of
@@ -2181,7 +2182,7 @@ says and the days its rule gives, from START for DAYS days, two lists."
                                       (values 200 (and etag (list (cons "etag" etag))) feed))))
            (written 0))
       ;; the cache is the tests' own, kept from one run to the next
-      (dolist (path (list (caldav::subscription-path subscription) (caldav::subscription-answer-path subscription)))
+      (dolist (path (mapcar (lambda (ending) (caldav::subscription-file subscription ending)) '("org" "answer")))
         (ignore-errors (tuatara:remove-file path)))
       (sb-int:encapsulate 'tuatara:replace-file 'cs-written
                           (lambda (function path &rest arguments)
@@ -2191,7 +2192,7 @@ says and the days its rule gives, from START for DAYS days, two lists."
            (progn
              (is = 1 (caldav::fetch-subscription subscription :zone (cs-zone) :now (cs-now)))
              (is = 2 written)
-             (true (search "* Holiday" (tuatara:file-text (caldav::subscription-path subscription))))
+             (true (search "* Holiday" (tuatara:file-text (caldav::subscription-file subscription "org"))))
              ;; unchanged: asked with its entity tag, answered 304
              (is = 1 (caldav::fetch-subscription subscription :zone (cs-zone) :now (cs-now)))
              (is equal etag (first asked))
@@ -2201,7 +2202,7 @@ says and the days its rule gives, from START for DAYS days, two lists."
              (is = 1 (caldav::fetch-subscription subscription :zone (cs-zone) :now (cs-now)))
              (is = 3 written))
         (sb-int:unencapsulate 'tuatara:replace-file 'cs-written)
-        (dolist (path (list (caldav::subscription-path subscription) (caldav::subscription-answer-path subscription)))
+        (dolist (path (mapcar (lambda (ending) (caldav::subscription-file subscription ending)) '("org" "answer")))
           (ignore-errors (tuatara:remove-file path))))
       (let ((caldav::*subscriptions-asked* (make-hash-table :test 'equal)))
         (true (caldav::subscription-due-p subscription 1000000))
@@ -2332,6 +2333,14 @@ says and the days its rule gives, from START for DAYS days, two lists."
                   "[::ffff:127.0.0.1]" "[::ffff:7f00:1]" "[::]"))
     (true (caldav::own-machine-p host) "~a" host)
     (false (caldav::redirect-allowed-p "https://cal.example.org/" (format nil "https://~a/x" host)) "~a" host))
+  ;; nor by a user's name before it, which one program reads as part of the host and another not
+  (dolist (url '("https://x@127.0.0.1:631/" "https://x@localhost/" "https://x@[::1]/" "https://a@b@127.0.0.1/"
+                 "http://x:y@localhost:5232/"))
+    (false (caldav::url-parts url) "~a" url)
+    (false (caldav::url-allowed-p url) "~a" url)
+    (false (caldav::redirect-allowed-p "https://cal.example.org/" url) "~a" url)
+    (false (caldav::redirect-allowed-p "https://cal.example.org/" (caldav::url-joined "https://cal.example.org/a/" url))
+           "~a" url))
   (dolist (host '("cal.example.org" "128.0.0.1" "10.0.0.1" "[2001:db8::1]" "[::ffff:10.0.0.1]" "localhost.example.org"
                   "127.0.0.1.example.org" "[::2]" "256.0.0.1"))
     (false (caldav::own-machine-p host) "~a" host)))
@@ -2394,3 +2403,38 @@ says and the days its rule gives, from START for DAYS days, two lists."
         (sb-int:unencapsulate 'tuatara:start-job-thread 'cs-held)
         (let ((b (tuatara.buffer:find-buffer "calendars.org")))
           (when b (tuatara.buffer:buffer-mark-saved b) (tuatara.buffer:kill-buffer b)))))))
+
+(define-test (caldav rule-and-address-numbers-refused-unread)
+  ;; a number of very many digits in a rule or an address is refused unread, never parsed for minutes
+  (let ((digits (make-string 400000 :initial-element #\7))
+        (start (get-internal-real-time)))
+    (dolist (rule (list (format nil "FREQ=DAILY;INTERVAL=~a" digits) (format nil "FREQ=DAILY;COUNT=~a" digits)
+                        (format nil "FREQ=DAILY;BYHOUR=~a" digits) (format nil "FREQ=MONTHLY;BYDAY=~aMO" digits)))
+      (false (caldav::read-ical-recur rule)))
+    (false (caldav::ipv4-number digits))
+    (false (caldav::ipv4-number (concatenate 'string "0x" digits)))
+    (false (caldav::own-machine-p (concatenate 'string "0" digits)))
+    (true (< (- (get-internal-real-time) start) internal-time-units-per-second)))
+  ;; numbers too long for a rule are no rule, though their value would fit
+  (false (caldav::read-ical-recur "FREQ=DAILY;INTERVAL=00000000002"))
+  (false (caldav::read-ical-recur "FREQ=DAILY;COUNT=12345678901"))
+  (false (caldav::read-ical-recur "FREQ=MONTHLY;BYMONTHDAY=0000000001")))
+
+(define-test (caldav subscriptions-of-one-name-apart)
+  ;; two subscriptions of one name at two addresses keep their files apart, each listed in the agenda once
+  (let ((one '(:name "Holidays" :url "https://a.example.org/h.ics"))
+        (two '(:name "Holidays" :url "https://b.example.org/h.ics")))
+    (dolist (ending '("org" "answer"))
+      (false (equal (caldav::subscription-file one ending) (caldav::subscription-file two ending))))
+    (true (search "Holidays" (caldav::subscription-file one "org")))))
+
+(define-test (caldav whole-day-times-worked-out-once)
+  ;; the occurrences of a whole-day rule are put in order by times worked out once each, not at every comparison
+  (let ((calendar (cs-calendar "BEGIN:VEVENT" "UID:daily" "DTSTART;VALUE=DATE:20260101" "RRULE:FREQ=DAILY"
+                               "SUMMARY:Each day" "END:VEVENT"))
+        (from (* 86400 (tuatara:day-number 2026 1 1))))
+    (multiple-value-bind (calls found)
+        (cs-calls 'tuatara:zone-universal-time
+                  (lambda () (caldav::icalendar-occurrences calendar from (+ from (* 86400 2000)) :zone (cs-zone))))
+      (true (>= (length found) 2000))
+      (true (<= calls (* 2 (length found))) "~d calls" calls))))
