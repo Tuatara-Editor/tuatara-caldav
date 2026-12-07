@@ -530,8 +530,6 @@ the label service tuatara-caldav and user its :USER; NIL when there is none."
     (unless tool (caldav-fail "secret-tool is not installed: the password of ~a is kept by it" (getf account :name)))
     (multiple-value-bind (said ok)
         (program-output (list tool "lookup" "service" "tuatara-caldav" "user" (getf account :user)) :seconds 30)
-      (prog1 (and ok said (plusp (length said))
-                  (subseq said 0 (1+ (or (position-if-not (lambda (c) (member c '(#\Newline #\Return))) said
-                                                          :from-end t)
-                                         -1))))
-        (when said (fill said #\Nul))))))
+      (let ((end (and ok said (position-if-not (lambda (c) (member c '(#\Newline #\Return))) said :from-end t))))
+        (prog1 (and end (subseq said 0 (1+ end)))
+          (when said (fill said #\Nul)))))))

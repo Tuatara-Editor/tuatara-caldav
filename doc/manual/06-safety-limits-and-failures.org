@@ -41,10 +41,9 @@ A calendar file comes from elsewhere and is never trusted.
 
 ** When nothing is said
 
-If there are no messages at all, the sync was not started. ~C-c s s~ works in an
-Org file or the agenda only, and =M-x caldav-sync= works anywhere. Start with
-~C-c s l~, which only asks the server for its calendars and says what it found,
-or why it could not.
+If there are no messages at all, the sync was not started: ~C-c s s~ is not
+bound where you pressed it (chapter 4). Start with ~C-c s l~, which only asks
+the server for its calendars and says what it found, or why it could not.
 
 ** Messages
 

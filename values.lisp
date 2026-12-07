@@ -64,24 +64,18 @@ gives it, or NIL for a floating time, counted on whatever clock reads it."))
   "True when TIME is a date alone."
   (null (ical-time-second time)))
 
-(defun digits-at (text at count)
-  "The number COUNT American Standard Code for Information Interchange (ASCII)
-digits at AT of TEXT write, or NIL."
-  (and (<= (+ at count) (length text))
-       (loop for i from at below (+ at count) always (char<= #\0 (char text i) #\9))
-       (parse-integer text :start at :end (+ at count))))
-
 (defun read-ical-time (value &optional zone)
   "VALUE, a date (20261102) or a date and time (20261102T090000, with Z for
 Coordinated Universal Time (UTC)) as written, as an ICAL-TIME; ZONE, the name in
 a time zone identifier (TZID), for a time without Z. NIL when VALUE is neither."
   (let* ((value (string-trim " " value))
-         (year (digits-at value 0 4)) (month (digits-at value 4 2)) (day (digits-at value 6 2)))
+         (digits (lambda (start end) (whole-number value :start start :end end :digits-only t)))
+         (year (funcall digits 0 4)) (month (funcall digits 4 6)) (day (funcall digits 6 8)))
     (when (and year month day (valid-date-p year month day))
       (case (length value)
         (8 (make-ical-time (day-number year month day)))
         ((15 16)
-         (let ((hour (digits-at value 9 2)) (minute (digits-at value 11 2)) (second (digits-at value 13 2))
+         (let ((hour (funcall digits 9 11)) (minute (funcall digits 11 13)) (second (funcall digits 13 15))
                (utc (= (length value) 16)))
            (when (and (char-equal (char value 8) #\T) hour minute second
                       (<= hour 23) (<= minute 59) (<= second 60)
@@ -143,17 +137,17 @@ it counts (weeks seven each), and the seconds. NIL when VALUE is no duration."
     (loop while (< at end)
           do (if (char-equal (char value at) #\T)
                  (progn (when timep (return-from read-ical-duration nil)) (setf timep t) (incf at))
-                 (let ((stop (or (position-if-not #'digit-char-p value :start at) end)))
-                   (when (or (= stop at) (>= stop end) (> (- stop at) 12)) (return-from read-ical-duration nil))
-                   (let ((n (parse-integer value :start at :end stop)))
-                     (case (char-upcase (char value stop))
-                       (#\W (when timep (return-from read-ical-duration nil)) (incf days (* 7 n)))
-                       (#\D (when timep (return-from read-ical-duration nil)) (incf days n))
-                       (#\H (unless timep (return-from read-ical-duration nil)) (incf seconds (* 3600 n)))
-                       (#\M (unless timep (return-from read-ical-duration nil)) (incf seconds (* 60 n)))
-                       (#\S (unless timep (return-from read-ical-duration nil)) (incf seconds n))
-                       (t (return-from read-ical-duration nil)))
-                     (setf any t at (1+ stop))))))
+                 (let* ((stop (or (position-if-not (lambda (c) (char<= #\0 c #\9)) value :start at) end))
+                        (n (whole-number value :start at :end stop :most-digits 12 :digits-only t)))
+                   (when (or (null n) (>= stop end)) (return-from read-ical-duration nil))
+                   (case (char-upcase (char value stop))
+                     (#\W (when timep (return-from read-ical-duration nil)) (incf days (* 7 n)))
+                     (#\D (when timep (return-from read-ical-duration nil)) (incf days n))
+                     (#\H (unless timep (return-from read-ical-duration nil)) (incf seconds (* 3600 n)))
+                     (#\M (unless timep (return-from read-ical-duration nil)) (incf seconds (* 60 n)))
+                     (#\S (unless timep (return-from read-ical-duration nil)) (incf seconds n))
+                     (t (return-from read-ical-duration nil)))
+                   (setf any t at (1+ stop)))))
     (and any (values (* sign days) (* sign seconds)))))
 
 (defun ical-duration-text (days seconds)
@@ -170,8 +164,9 @@ it counts (weeks seven each), and the seconds. NIL when VALUE is no duration."
   "VALUE, an offset from Coordinated Universal Time (UTC) as written (+0100,
 -053000), as seconds east of UTC; NIL when it is none."
   (let* ((value (string-trim " " value))
-         (hours (digits-at value 1 2)) (minutes (digits-at value 3 2))
-         (seconds (if (= (length value) 7) (digits-at value 5 2) 0)))
+         (digits (lambda (start end) (whole-number value :start start :end end :digits-only t)))
+         (hours (funcall digits 1 3)) (minutes (funcall digits 3 5))
+         (seconds (if (= (length value) 7) (funcall digits 5 7) 0)))
     (when (and (member (length value) '(5 7))
                (find (char value 0) "+-")
                hours

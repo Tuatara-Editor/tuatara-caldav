@@ -90,17 +90,33 @@ and after the hyphen in front of State in a note."
       (cl-ppcre:regex-replace-all *unguard-scanner* text "\\1")
       text))
 
+(defun marks-doubled (text)
+  "TEXT, words from a calendar, each *MARK* it holds written twice, so that a
+mark of the calendar's own is told from one set here; MARKS-UNDOUBLED reads
+them back."
+  (if (find (char *mark* 0) text)
+      (cl-ppcre:regex-replace-all *mark* text (concatenate 'string *mark* *mark*))
+      text))
+
+(defun marks-undoubled (text)
+  "TEXT, written by MARKS-DOUBLED and the marks set after it taken out, as it
+was: each two marks together one, a mark alone kept."
+  (if (find (char *mark* 0) text)
+      (cl-ppcre:regex-replace-all (concatenate 'string *mark* *mark*) text *mark*)
+      text))
+
 (defun property-words (text)
-  "TEXT, words from a calendar, as an entry's property writes them: one line
-kept from markup (ORG-SAFE-LINE) and marked where the agenda would read more
-than words (AGENDA-GUARDED). ENTRY-PROPERTY reads them back."
-  (agenda-guarded (org-safe-line (one-line text))))
+  "TEXT, words from a calendar, as an entry's property writes them: its own
+marks doubled (MARKS-DOUBLED), on one line kept from markup (ORG-SAFE-LINE),
+and marked where the agenda would read more than words (AGENDA-GUARDED).
+ENTRY-PROPERTY reads them back."
+  (agenda-guarded (org-safe-line (one-line (marks-doubled text)))))
 
 (defun heading-words (summary)
-  "SUMMARY, an event's title, as an entry's heading writes it: one line kept
-from markup (ORG-SAFE-LINE), a mark before a first word Org could read as a
-keyword or a priority, and after a last word it could read as tags."
-  (let ((title (agenda-guarded (org-safe-line (one-line summary)))))
+  "SUMMARY, an event's title, as an entry's heading writes it: as
+PROPERTY-WORDS writes words, with a mark before a first word Org could read
+as a keyword or a priority, and after a last word it could read as tags."
+  (let ((title (property-words summary)))
     (when (cl-ppcre:scan "^(?:[A-Z]{2,}(?:\\s|$)|\\[#)" title)
       (setf title (concatenate 'string *mark* title)))
     (when (cl-ppcre:scan "\\s:\\S+:$" title)
@@ -108,19 +124,27 @@ keyword or a priority, and after a last word it could read as tags."
     title))
 
 (defun summary-words (title)
-  "TITLE, an entry's, as an event's title: what HEADING-WORDS wrote it from."
-  (org-safe-line-words (agenda-unguarded (string-trim *mark* title))))
+  "TITLE, an entry's, as an event's title: what HEADING-WORDS wrote it from.
+A mark HEADING-WORDS set at an end stands alone there, where the calendar's
+own come two together."
+  (let* ((size (length title))
+         (leading (or (position (char *mark* 0) title :test-not #'char=) size))
+         (trailing (- size 1 (or (position (char *mark* 0) title :test-not #'char= :from-end t) -1)))
+         (start (if (oddp leading) 1 0))
+         (end (if (oddp trailing) (1- size) size)))
+    (marks-undoubled (org-safe-line-words (agenda-unguarded (subseq title start (max start end)))))))
 
 (defun description-block (description)
   "DESCRIPTION written as an entry's description, an example block named
-*DESCRIPTION-NAME*: its lines that would end the block, or begin a heading or
-a keyword, escaped as Org escapes them, and marked where the agenda would
-read more than words (AGENDA-GUARDED)."
+*DESCRIPTION-NAME*: its own marks doubled (MARKS-DOUBLED), its lines that
+would end the block, or begin a heading or a keyword, escaped as Org escapes
+them, and marked where the agenda would read more than words
+\(AGENDA-GUARDED)."
   (let ((text (string-right-trim '(#\Newline) (remove #\Return description))))
     (format nil
             "#+name: ~a~%#+begin_example~%~a~%#+end_example~%"
             *description-name*
-            (org-escape-block (agenda-guarded text)))))
+            (org-escape-block (agenda-guarded (marks-doubled text))))))
 
 (defparameter *description-block-scanner*
   (cl-ppcre:create-scanner
@@ -136,7 +160,7 @@ named *DESCRIPTION-NAME*, as DESCRIPTION-BLOCK wrote it from; NIL when it has no
   (multiple-value-bind (match groups)
       (cl-ppcre:scan-to-strings *description-block-scanner* text :start start :end end)
     (when match
-      (agenda-unguarded (string-right-trim '(#\Newline) (org-unescape-block (aref groups 0)))))))
+      (marks-undoubled (agenda-unguarded (string-right-trim '(#\Newline) (org-unescape-block (aref groups 0))))))))
 
 ;;; Times on the system's clock
 
@@ -553,10 +577,11 @@ time zones (CALENDAR-ZONES), given when they are known already."
         (when (and description (plusp (length (string-trim '(#\Space #\Newline #\Return) description))))
           (write-string (description-block description) out))))))
 
-(defun calendar-entries (calendar &rest arguments &key (level 2) zone now from to)
+(defun calendar-entries (calendar &rest arguments &key level zone now from to)
   "The Org entries of the events and tasks of CALENDAR, a calendar (VCALENDAR),
-each a heading of LEVEL stars, as EVENT-ENTRY writes them with ZONE, NOW, FROM
-and TO; how many as a second value."
+each a heading of LEVEL stars, as EVENT-ENTRY writes them with LEVEL, ZONE,
+NOW, FROM and TO, and its defaults for those not given; how many as a second
+value."
   (declare (ignore level zone now from to))
   (let ((groups (uid-groups calendar)) (zones (calendar-zones calendar)))
     (with-steps-together
@@ -774,7 +799,7 @@ recurrence says it."
 (defun entry-property (entry name)
   "The value of ENTRY's property NAME, as PROPERTY-WORDS wrote it from, or NIL."
   (let ((value (cdr (assoc name (agenda-entry-get entry :properties) :test #'string-equal))))
-    (and value (org-safe-line-words (agenda-unguarded value)))))
+    (and value (marks-undoubled (org-safe-line-words (agenda-unguarded value))))))
 
 (defun occurrence-time (occurrence start zone)
   "OCCURRENCE, (DAY . TIME) as a note says it, as an ICAL-TIME of the kind of
@@ -1001,8 +1026,9 @@ day where START has none or the other way, or is of other days than it."
   "The components of the event an entry's timestamp TEXT says, and OTHERS, its
 other timestamps, its unique identifier (UID) UID: the event, its times from
 TEXT and OTHERS (ADDED-DATES) unless they still hold as AGREED kept them, the
-occurrences CANCELLED left out, and a change of each occurrence MOVED, as
-ORG-OCCURRENCE-NOTES gives them; the rest from SAID and STATUS-OF as
+occurrences CANCELLED left out, a change of each occurrence MOVED, as
+ORG-OCCURRENCE-NOTES gives them, and the other changes AGREED kept, as
+OCCURRENCE-CHANGES keeps them; the rest from SAID and STATUS-OF as
 ENTRY-COMPONENTS makes them. TODAY is the day number a rule's times are
 worked out from. NIL when TEXT says no time."
   (let* ((members (agreed-members agreed uid))
@@ -1036,31 +1062,99 @@ worked out from. NIL when TEXT says no time."
           (cons master
                 (if hold
                     (rest members)
-                    (loop for (from . to) in moved
-                          collect (moved-occurrence master (rest members) uid (occurrence-time from start zone)
-                                                    (occurrence-time to start zone) length
-                                                    (funcall said nil :changed (funcall status-of nil)))))))))))
+                    (occurrence-changes master (rest members) uid start length zone (and agreed (calendar-zones agreed))
+                                        cancelled moved (funcall said nil :changed (funcall status-of nil))))))))))
 
-(defun moved-occurrence (master changes uid id new length said)
+(defun occurrence-changes (master changes uid start length zone zones cancelled moved said)
+  "The changes of the occurrences of MASTER, an event of unique identifier
+\(UID) UID first at START, an ICAL-TIME, each LENGTH seconds long (or NIL),
+to send: each of CHANGES, those the calendar kept, as it was, unless its
+occurrence is CANCELLED or MOVED, MASTER no longer has that occurrence, or
+it moved its occurrence and no note says so any more; and a change of each
+occurrence MOVED, as MOVED-OCCURRENCE makes it, with the properties SAID.
+CANCELLED and MOVED are as ORG-OCCURRENCE-NOTES gives them. Occurrences are
+matched by their time on ZONE's clock, whatever form the calendar wrote
+them in, its time zone identifiers (TZID) read with ZONES (CALENDAR-ZONES,
+or NIL when there are no CHANGES)."
+  (let ((local-of (lambda (time) (local-in time zone zones zone)))
+        (kept (make-hash-table))
+        (gone (make-hash-table)))
+    (dolist (c changes)
+      (let ((id (ical-property-time (ical-property-of c "RECURRENCE-ID"))))
+        (when id (setf (gethash (funcall local-of id) kept) c))))
+    (append
+     (when changes
+       (dolist (o (append cancelled (mapcar #'car moved)))
+         (setf (gethash (funcall local-of (occurrence-time o start zone)) gone) t))
+       (multiple-value-bind (given known-to)
+           (master-occurrences master (loop for local being the hash-keys of kept collect local) zone zones)
+         (loop for c in changes
+               for id = (ical-property-time (ical-property-of c "RECURRENCE-ID"))
+               for local = (and id (funcall local-of id))
+               ;; of two changes of one occurrence, the last, as the calendar's occurrences take it
+               when (and local
+                         (eq (gethash local kept) c)
+                         (not (gethash local gone))
+                         (or (gethash local given) (> local known-to))
+                         (multiple-value-bind (c-start c-end c-whole) (event-span c zones zone)
+                           (declare (ignore c-end))
+                           (or (null c-start)
+                               (equal (occurrence-of-local (if c-whole (* 86400 c-start) c-start) c-whole)
+                                      (occurrence-of-local local (ical-time-date-p id))))))
+                 collect c)))
+     (loop for (from . to) in moved
+           for id = (occurrence-time from start zone)
+           collect (moved-occurrence master (and changes (gethash (funcall local-of id) kept)) uid id
+                                     (occurrence-time to start zone) length said)))))
+
+(defun master-occurrences (master locals zone zones)
+  "Which of LOCALS, local times on ZONE's clock, MASTER, an event, has as
+occurrences, its time zone identifiers (TZID) read with ZONES: a table of
+those it has, and the local time it was looked through to, past which a
+time is not known either way (when there are more occurrences between the
+first of LOCALS and the last than ICALENDAR-OCCURRENCES works out at once)."
+  (let* ((last (reduce #'max locals))
+         (found (icalendar-occurrences (make-ical-component "VCALENDAR" '() (list master))
+                                       (zone-universal-time zone (reduce #'min locals))
+                                       (1+ (zone-universal-time zone last))
+                                       :zone zone :zones zones))
+         (given (make-hash-table))
+         (latest nil))
+    (dolist (o found)
+      (let ((id (ical-occurrence-recurrence-id o)))
+        (when id
+          (let ((local (local-in id zone zones zone)))
+            (setf (gethash local given) t latest (max local (or latest local)))))))
+    (values given (if (and latest (>= (length found) *icalendar-most-occurrences*)) latest last))))
+
+(defun moved-occurrence (master was uid id new length said)
   "The change of the occurrence ID of MASTER, an event of unique identifier
 \(UID) UID, moved to start at NEW and take LENGTH seconds (or NIL), with the
-properties SAID; what CHANGES, the changes the calendar kept, held for it
-kept."
-  (let ((was (find-if (lambda (c) (equal (ical-value-of c "RECURRENCE-ID") (ical-time-text id))) changes)))
-    (make-ical-component
-     (ical-component-name master)
-     (changed-properties
-      (if was (ical-component-properties was) '())
-      (append (list (make-ical-property "UID" uid) (ical-time-property "RECURRENCE-ID" id))
-              said
-              (list (ical-time-property "DTSTART" new))
-              (and length
-                   (list (ical-time-property "DTEND"
-                                             (if (ical-time-date-p new)
-                                                 (make-ical-time (+ (ical-time-day new) (floor length 86400)))
-                                                 (let ((l (+ (ical-local new) length)))
-                                                   (make-ical-time (floor l 86400) (mod l 86400)
-                                                                   (ical-time-zone new))))))))))))
+properties SAID; when the calendar kept a change of it, WAS, that change
+moved, its own words and RECURRENCE-ID as it wrote them kept and the time
+stamp (DTSTAMP) of SAID."
+  (make-ical-component
+   (ical-component-name master)
+   (changed-properties
+    (if was (ical-component-properties was) '())
+    (append (list (make-ical-property "UID" uid)
+                  (or (and was (ical-property-of was "RECURRENCE-ID")) (ical-time-property "RECURRENCE-ID" id)))
+            (if was
+                (append (remove-if-not (lambda (p)
+                                         (let ((name (ical-property-name p)))
+                                           (and (member name *managed-properties* :test #'string-equal)
+                                                (not (member name '("UID" "DTSTAMP") :test #'string-equal)))))
+                                       (ical-component-properties was))
+                        (remove "DTSTAMP" said :key #'ical-property-name :test-not #'string-equal))
+                said)
+            (list (ical-time-property "DTSTART" new))
+            (and length
+                 (list (ical-time-property "DTEND"
+                                           (if (ical-time-date-p new)
+                                               (make-ical-time (+ (ical-time-day new) (floor length 86400)))
+                                               (let ((l (+ (ical-local new) length)))
+                                                 (make-ical-time (floor l 86400) (mod l 86400)
+                                                                 (ical-time-zone new)))))))))))
 
 (defun entry-calendar (entry &rest arguments &key agreed uid zone now)
   "A calendar (VCALENDAR) of what ENTRY says (ENTRY-COMPONENTS, with AGREED, the

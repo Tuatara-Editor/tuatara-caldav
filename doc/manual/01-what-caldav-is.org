@@ -63,10 +63,10 @@ agenda reads it whether or not =*org-agenda-files*= names it.
 
 A name alone is a file beside the first agenda file. A path is that file.
 
-Only the calendars' file is synced. Your own agenda file and notes are never
-read for it and never changed. When you set =*caldav-file*= to one of your
-agenda files, the calendars are headings among your own, and only what is under
-a calendar's heading (the one with a =CALENDAR= property) is synced. The rest of
+Only the calendars' file is synced; your other agenda files and notes are
+never read for it or changed. When =*caldav-file*= is one of your agenda files,
+the calendars are headings among your own, and only what is under a
+calendar's heading (the one with a =CALENDAR= property) is synced. The rest of
 the file is left as it is.
 
 ** What is kept apart from the file

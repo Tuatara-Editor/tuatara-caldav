@@ -79,37 +79,35 @@ PUT-INTO-CALENDARS gave."))
   :verb "write into the calendars' file"
   :left-words "nothing written")
 
-(defun put-into-calendars (change &optional job quiet then)
+(defun put-into-calendars (change job quiet then)
   "Make the calendars' file what CHANGE, a function of its text, gives, only
 the lines that differ changed, one change to undo, and save it. The edits JOB
 worked out (PREPARE-CALENDARS-CHANGE) are put in as they are while the file is
-as JOB took it down. When it changed since, or JOB worked none out, they are
-worked out again in the background from the file as it stands and put in
-when that ends, the editor never waiting on them; without THEN, CHANGE is run
-on the file's text now, on this thread. A buffer of the file with changes of
+as JOB took it down. When it changed since, or JOB (which may be NIL) worked
+none out, they are worked out again in the background from the file as it
+stands and put in when that ends, the editor never waiting on them. A buffer of the file with changes of
 yours not saved is not saved: the edits are put in beside them. With QUIET
 nothing is asked; a save that would ask is not made. The outcome is :SAVED
 when the file changed and was saved, :NOT-SAVED when it changed but has
 changes of yours, :REFUSED when it changed and the save was not made (the
 file changed on disk, or cannot be written), NIL when nothing changed, or
-words saying why it could not be changed. THEN, when given, is called with
-the outcome once it is known. Returns the outcome, or :LATER when the edits
-are worked out again in the background."
+words saying why it could not be changed. THEN is called with the outcome
+once it is known. Returns the outcome, or :LATER when the edits are worked
+out again in the background."
   (let* ((buffer (calendars-buffer))
          (worked (and job (calendars-file-job-edits job))))
     (cond ((and worked (eql (car worked) (buffer-version buffer)))
            (let ((outcome (put-calendars-edits buffer (cdr worked) quiet)))
-             (if then (funcall then outcome) outcome)))
-          (then
+             (funcall then outcome)
+             outcome))
+          (t
            (let ((redo (make-calendars-redo-job buffer change quiet then)))
              ;; a sync is not over until what it fetched is in the file
              (when (and job (eq job *sync-job*)) (setf *sync-job* redo))
              (note-calendars-file redo buffer)
              (start-job-thread redo (lambda (redo) (prepare-calendars-change redo change))
                                :name "tuatara caldav again")
-             :later))
-          (t (put-calendars-edits buffer (line-edits (buffer-text buffer) (funcall change (buffer-string buffer)))
-                                  quiet)))))
+             :later)))))
 
 (defmethod job-take-in ((job calendars-redo-job))
   "Put the edits worked out into the calendars' file, or work them out again

@@ -67,6 +67,8 @@ git clone https://github.com/Tuatara-Editor/tuatara-caldav
 git -C tuatara-caldav verify-commit HEAD
 ```
 
+The second command checks who signed the last commit.
+
 Copy the directory to the other machine, for instance to
 `~/tuatara-packages/tuatara-caldav`, install curl and libsecret there from the
 system's own packages, and name the directory in the init file:

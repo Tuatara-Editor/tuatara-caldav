@@ -108,7 +108,9 @@ before TO, local times all, the first MOST of them."
   (is equal '(0 5400) (multiple-value-list (caldav::read-ical-duration "PT1H30M")))
   (is equal '(-14 -7200) (multiple-value-list (caldav::read-ical-duration "-P2WT2H")))
   (is equal '(0 15) (multiple-value-list (caldav::read-ical-duration "PT15S")))
-  (dolist (bad '("P" "1D" "PT1D" "P1H" "PTT1H" "P1.5D"))
+  (dolist (bad (list "P" "1D" "PT1D" "P1H" "PTT1H" "P1.5D" "P1234567890123D"
+                    ;; digits of other scripts: Arabic-Indic one, full-width three
+                    (format nil "P~cD" (code-char #x661)) (format nil "PT~cH" (code-char #xFF13))))
     (false (caldav::read-ical-duration bad) "~a is no duration" bad))
   (is string= "P1D" (caldav::ical-duration-text 1 0))
   (is string= "PT1H30M" (caldav::ical-duration-text 0 5400))
@@ -558,6 +560,23 @@ end, a note, a checkbox, timestamps and a clock.")
           (is string= *cs-description* (caldav::ical-text (caldav::ical-value-of event "DESCRIPTION")))
           (is string= "Room <2026-11-06 Fri>" (caldav::ical-text (caldav::ical-value-of event "LOCATION"))))))))
 
+(define-test (caldav zero-width-spaces-of-the-calendar-kept)
+  ;; the calendar's own zero-width spaces, the character marks are made of, read back as it wrote them: at the
+  ;; ends of a title, after a < before a digit, after a backslash, an @ or a [, two together
+  (let* ((z (code-char #x200B))
+         (summary (format nil "~cTODO <~c2026 \\~cx @~cy [~c[ a~c~cb :x:~c" z z z z z z z z))
+         (location (format nil "Hall <~c2026-11-06 Fri>~c" z z))
+         (description (format nil "~cA <~c1 and~%-~c State x~c" z z z z))
+         (calendar (cs-calendar "BEGIN:VEVENT" "UID:zw@example.org"
+                                (format nil "SUMMARY:~a" (tuatara:content-text-escaped summary))
+                                (format nil "LOCATION:~a" (tuatara:content-text-escaped location))
+                                (format nil "DESCRIPTION:~a" (tuatara:content-text-escaped description))
+                                "DTSTART;VALUE=DATE:20261103" "END:VEVENT"))
+         (event (first (cs-sent (second (nth-value 1 (cs-entries calendar)))))))
+    (is string= summary (caldav::ical-text (caldav::ical-value-of event "SUMMARY")))
+    (is string= location (caldav::ical-text (caldav::ical-value-of event "LOCATION")))
+    (is string= description (caldav::ical-text (caldav::ical-value-of event "DESCRIPTION")))))
+
 (defun cs-entry (text)
   "The agenda entry of TEXT, one entry, as the agenda reads it."
   (first (tuatara:org-agenda-file-entries "/x/agenda_caldav.org" text)))
@@ -1004,6 +1023,58 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
         (is string= synced (cs-sync server synced))
         (false (find-if (lambda (r) (member (first r) '("PUT" "DELETE") :test #'string=)) (cs-server-requests server)))))))
 
+(defun cs-count-lines (regex text)
+  "How many lines of TEXT REGEX matches."
+  (/ (length (cl-ppcre:all-matches (concatenate 'string "(?m)" regex) text)) 2))
+
+(define-test (caldav occurrence-changes-kept)
+  ;; one more time of a repeating event cancelled here: the calendar's other changes of its times kept, a change
+  ;; of its words alone and a move whose RECURRENCE-ID the server wrote in UTC alike
+  (with-cs-state ()
+    (let ((server (make-cs-server)))
+      (cs-server-put server "/kiwi/home/board.ics"
+                     (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0"
+                                    "BEGIN:VEVENT" "UID:board@example.org" "SUMMARY:Board"
+                                    "DTSTART;TZID=Europe/Stockholm:20261103T090000"
+                                    "DTEND;TZID=Europe/Stockholm:20261103T100000" "RRULE:FREQ=WEEKLY" "END:VEVENT"
+                                    "BEGIN:VEVENT" "UID:board@example.org" "SUMMARY:Board (room 4)"
+                                    "RECURRENCE-ID;TZID=Europe/Stockholm:20261110T090000"
+                                    "DTSTART;TZID=Europe/Stockholm:20261110T090000"
+                                    "DTEND;TZID=Europe/Stockholm:20261110T100000" "END:VEVENT"
+                                    "BEGIN:VEVENT" "UID:board@example.org" "SUMMARY:Board" "LOCATION:Room 9"
+                                    "RECURRENCE-ID:20261124T080000Z"
+                                    "DTSTART;TZID=Europe/Stockholm:20261125T140000"
+                                    "DTEND;TZID=Europe/Stockholm:20261125T150000" "END:VEVENT"
+                                    "END:VCALENDAR"))
+      (let* ((text (cs-sync server (format nil "#+title: Calendars~%")))
+             (note (tuatara:org-occurrence-note :cancelled (cons (tuatara:day-number 2026 11 17) 900) nil (cs-now)))
+             (edited (cl-ppcre:regex-replace (format nil ":LOGBOOK:~%") text (format nil ":LOGBOOK:~%~a~%" note)))
+             (synced (cs-sync server edited))
+             (sent (cdr (gethash "/kiwi/home/board.ics" (cs-server-events server)))))
+        (true (search ":LOGBOOK:" text) "~a" text)
+        (is = 1 (cs-puts server))
+        (true (search "EXDATE;TZID=Europe/Stockholm:20261117T090000" sent) "~a" sent)
+        (true (search "SUMMARY:Board (room 4)" sent) "the change of its words kept: ~a" sent)
+        (true (search "RECURRENCE-ID;TZID=Europe/Stockholm:20261110T090000" sent) "~a" sent)
+        (true (search "LOCATION:Room 9" sent) "what the move kept, kept: ~a" sent)
+        (true (search "DTSTART;TZID=Europe/Stockholm:20261125T140000" sent) "~a" sent)
+        (is = 3 (cs-count-lines "^BEGIN:VEVENT" sent) "~a" sent)
+        ;; and again: the same, nothing sent
+        (is string= synced (cs-sync server synced))
+        (is = 0 (cs-puts server))
+        ;; its move taken back here: that change gone, the change of words still kept
+        (let* ((move (format nil "~a~%" (tuatara:org-occurrence-note :moved (cons (tuatara:day-number 2026 11 24) 900)
+                                                                     (cons (tuatara:day-number 2026 11 25) 1400)
+                                                                     (cs-now))))
+               (back (cl-ppcre:regex-replace (cl-ppcre:quote-meta-chars move) synced "")))
+          (false (string= back synced) "~a" synced)
+          (cs-sync server back)
+          (let ((sent (cdr (gethash "/kiwi/home/board.ics" (cs-server-events server)))))
+            (is = 1 (cs-puts server))
+            (true (search "SUMMARY:Board (room 4)" sent) "~a" sent)
+            (false (search "Room 9" sent) "~a" sent)
+            (is = 2 (cs-count-lines "^BEGIN:VEVENT" sent) "~a" sent)))))))
+
 (define-test (caldav your-lines-kept)
   ;; the lines of an entry that are yours, kept when its event is written again
   (let ((own (format nil
@@ -1021,10 +1092,6 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
   (is string= "** Board :work:removed:" (caldav::heading-tagged "** Board :work:" "removed"))
   (is string= "** Board :removed:" (caldav::heading-tagged "** Board" "removed"))
   (is string= "** Board :removed:" (caldav::heading-tagged "** Board :removed:" "removed")))
-
-(defun cs-count-lines (regex text)
-  "How many lines of TEXT REGEX matches."
-  (/ (length (cl-ppcre:all-matches (concatenate 'string "(?m)" regex) text)) 2))
 
 (define-test (caldav untrusted-calendars-bounded)
   ;; a rule's lists: each value once, no more of them than there are values
@@ -1407,11 +1474,39 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
     (true (and (= 1 (length said)) (plusp (length (first said)))
                (every (lambda (c) (char= c (code-char 0))) (first said))))))
 
+(define-test (caldav keyring-password-of-line-breaks-none)
+  ;; the keyring answering line breaks alone: no password, not an empty one; a password's line end left off
+  (flet ((password (answer)
+           (sb-int:encapsulate 'tuatara:find-program 'cs-keyring
+                               (lambda (function name &rest rest)
+                                 (if (equal name "secret-tool") "/x/secret-tool" (apply function name rest))))
+           (sb-int:encapsulate 'tuatara:program-output 'cs-keyring
+                               (lambda (function command &rest keys)
+                                 (if (equal (first command) "/x/secret-tool")
+                                     (values (copy-seq answer) t)
+                                     (apply function command keys))))
+           (unwind-protect (caldav::account-password '(:name "E" :user "kiwi"))
+             (sb-int:unencapsulate 'tuatara:program-output 'cs-keyring)
+             (sb-int:unencapsulate 'tuatara:find-program 'cs-keyring))))
+    (false (password (format nil "~%~c~%" #\Return)))
+    (false (password ""))
+    (is string= "p w" (password (format nil "p w~c~%" #\Return)))))
+
 (define-test (caldav names-of-one-octet-a-character)
   ;; a name made from a long text in any script stays within what a file system takes
   (dolist (letter (list #\x (code-char #x416) (code-char #x4E2D)))
     (let ((name (caldav::safe-name (make-string 150 :initial-element letter))))
       (true (<= (length (tuatara.text:string-octets name)) 255)))))
+
+(defun cs-put-now (change &optional quiet)
+  "Put into the calendars' file what CHANGE, a function of its text, gives,
+on this thread, as PUT-INTO-CALENDARS puts edits worked out, with QUIET: the
+outcome."
+  (let ((buffer (caldav::calendars-buffer)))
+    (caldav::put-calendars-edits buffer
+                                 (tuatara:line-edits (tuatara:buffer-text buffer)
+                                                     (funcall change (tuatara.buffer:buffer-string buffer)))
+                                 quiet)))
 
 (defun cs-pass (server text)
   "What syncing the first calendar of SERVER with TEXT, the calendars' file, does: its CALENDAR-PASS."
@@ -1458,8 +1553,7 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
              (setf buffer (caldav::calendars-buffer))
              (with-open-file (out file :direction :output :if-exists :supersede) (format out "# changed on disk~%"))
              (sb-posix:utimes file (+ (get-universal-time) 100) (+ (get-universal-time) 100))
-             (let ((put (caldav::put-into-calendars (lambda (text) (concatenate 'string text (format nil "* Home~%")))
-                                                    nil t)))
+             (let ((put (cs-put-now (lambda (text) (concatenate 'string text (format nil "* Home~%"))) t)))
                (is eq :refused put)
                (true (caldav::not-saved-words put))
                (true (tuatara.buffer:buffer-modified-p buffer))))
@@ -1837,13 +1931,13 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
            (let ((buffer (caldav::calendars-buffer))
                  (fetched (lambda (text) (concatenate 'string text (format nil "** Walk~%")))))
              (tuatara.buffer:buffer-insert buffer (tuatara.buffer:buffer-size buffer) (format nil "Mine~%"))
-             (is eq :not-saved (caldav::put-into-calendars fetched))
+             (is eq :not-saved (cs-put-now fetched))
              (true (search "** Walk" (tuatara.buffer:buffer-string buffer)))
              (true (search "Mine" (tuatara.buffer:buffer-string buffer)))
              (is string= on-disk (file-text org))
              (tuatara.buffer:buffer-mark-saved buffer)
              (alexandria:write-string-into-file (format nil "* Home~%Changed on disk~%") org :if-exists :supersede)
-             (caldav::put-into-calendars (lambda (text) (concatenate 'string text (format nil "** Swim~%"))) nil t)
+             (cs-put-now (lambda (text) (concatenate 'string text (format nil "** Swim~%"))) t)
              (is equal '() asked))
         (dolist (asker '(tuatara:yes-or-no-p* tuatara:y-or-n-p* tuatara:read-key-choice))
           (sb-int:unencapsulate asker 'cs-asked))

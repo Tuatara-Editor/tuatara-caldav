@@ -29,10 +29,9 @@ sync only when asked.
 ** Syncing at once
 
 ~C-c s s~ (=caldav-sync=) syncs every account's calendars and fetches the
-subscriptions, in the background. The first sync writes =agenda-caldav.org=
-beside your agenda file, a heading for each calendar, and the agenda shows its
-events. In an Org file or the agenda ~C-c s s~ works. =M-x caldav-sync= works
-anywhere.
+subscriptions, in the background. The first sync writes the calendars' file
+(chapter 1), a heading for each calendar, and the agenda shows its events. The
+key works in an Org file or the agenda; =M-x caldav-sync= works anywhere.
 
 A sync sends what you changed in an entry and fetches what changed on the server
 since the last sync, then writes it into its entry. Only the lines that differ

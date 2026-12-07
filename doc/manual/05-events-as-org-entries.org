@@ -22,7 +22,11 @@ Each event or task is one heading. Its UID is kept in the =UID= property.
   cancelled is left out, and one moved is where it was moved to.
 - =EXDATE=, or a time changed alone, is a note in the logbook of the time
   cancelled or moved. Cancelling one time (~C-c X~ then ~t~) and scheduling one
-  time elsewhere (~C-c C-s~) write the same notes.
+  time elsewhere (~C-c C-s~) write the same notes. A change the calendar made
+  to one time's title, place or end alone is not written, and is sent back as
+  it was; it is dropped only when its time is cancelled, or no longer one of
+  the event's. A moved time keeps its own title and place. Taking a note of a
+  move away puts that time back where the rule has it.
 - A rule Org cannot say, such as the last weekday of a month, is each time
   written out within the days kept (a year back, two ahead, at most 500 times),
   with the rule in the =RRULE= property. These times belong to the calendar and
