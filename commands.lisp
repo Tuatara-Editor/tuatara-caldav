@@ -127,43 +127,15 @@ NIL."
          (format nil "~a not saved: it changed on disk or cannot be written" (abbreviated-path (sync-file-path))))
         ((stringp put) (format nil "~a not written: ~a" (abbreviated-path (sync-file-path)) put))))
 
-(define-record (text-reading-job (:include job) (:constructor make-text-reading-job (buffer text work then))
-                                 (:copier nil))
-  "Working out from TEXT, a file's text as it stood when the job started, what
-a command asks about: WORK, a function of the text, gives it on the job's own
-thread, and THEN, a function of what WORK gave, asks on the editor's."
-  (text nil :documentation "The text TEXT-READING-JOB works from, as a rope.")
-  (work nil :documentation "What TEXT-READING-JOB works out, a function of its text.")
-  (then nil :documentation "What is done with what was worked out, on the editor's thread, a function of it.")
-  (found nil :documentation "What WORK gave of the text.")
-  (done nil :documentation "True once WORK has given what it found."))
-
-(define-job-words text-reading-job
-  :doing "Reading entries"
-  :description "Reading the entries a command asks about"
-  :verb "read the entries"
-  :left-words "nothing asked")
-
-(defmethod job-take-in ((job text-reading-job))
-  "Ask what the command asks, with what was worked out."
-  (if (text-reading-job-done job)
-      (funcall (text-reading-job-then job) (text-reading-job-found job))
-      (message "The entries were not read: ~a" (job-ending-words job))))
-
-(defun text-reading-work (job)
-  "Work out what JOB, a TEXT-READING-JOB, is for from its text: JOB's work."
-  (setf (text-reading-job-found job) (funcall (text-reading-job-work job) (rope-string (text-reading-job-text job)))
-        (text-reading-job-done job) t))
-
 (defun with-text-read (text words work then)
   "Work out in the background what WORK, a function of a file's text, gives of
-it, then call THEN with that on the editor's thread, so that a command parses
-the file before its question without holding the editor up. TEXT is the text
-as a rope (BUFFER-TEXT), made a string on the job's thread. WORDS say what is
-being done, should it take long enough to be said."
-  (let ((job (make-text-reading-job (current-buffer) text work then)))
-    (start-job-thread job #'text-reading-work :name "tuatara caldav reading")
-    (take-in-soon job 0.2 words)))
+it, then call THEN with that on the editor's thread (WORK-LATER), so that a
+command parses the file before its question without holding the editor up.
+TEXT is the text as a rope (BUFFER-TEXT), made a string on the job's thread.
+WORDS say what is being done, should it take long enough to be said."
+  (take-in-soon (work-later (current-buffer) "reading the entries" (lambda () (funcall work (rope-string text))) then
+                            :failed (lambda (said) (message "The entries were not read: ~a" said)))
+                0.2 words))
 
 (defparameter *password-command-seconds* 120
   "How long a password command may take: long enough to type a passphrase in

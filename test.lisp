@@ -1671,8 +1671,9 @@ outcome."
            (false asked)
            (is = 1 (length started))
            (destructuring-bind (job . work) (first started)
-             (true (caldav::text-reading-job-p job))
              (funcall work job)
+             ;; ended as the job runner ends it
+             (setf (tuatara.runtime:job-status job) :done)
              (caldav::job-take-in job)))
       (dolist (name '(caldav::calendars-buffer caldav::missing-events caldav::missing-title tuatara:yes-or-no-p*
                       tuatara:start-job-thread tuatara:take-in-soon))
@@ -1709,6 +1710,8 @@ outcome."
            (caldav::caldav-deleted)
            (destructuring-bind (job . work) (first started)
              (funcall work job)
+             ;; ended as the job runner ends it
+             (setf (tuatara.runtime:job-status job) :done)
              (caldav::job-take-in job))
            (is = 2 (length started))
            (is eq began (tuatara.runtime:job-buffer (car (first started)))))
@@ -1744,6 +1747,8 @@ outcome."
            (setf shown later)
            (destructuring-bind (job . work) (first started)
              (funcall work job)
+             ;; ended as the job runner ends it
+             (setf (tuatara.runtime:job-status job) :done)
              (caldav::job-take-in job))
            (is eq began origin))
       (dolist (name '(tuatara:current-buffer caldav::calendars-buffer caldav::calendar-headings
