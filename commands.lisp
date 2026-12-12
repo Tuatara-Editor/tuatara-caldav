@@ -57,7 +57,7 @@ undo, and save it, as PUT-INTO-CALENDARS says; what it gives."
           (check-writable buffer)
           (put-text-by-lines buffer (buffer-text buffer) nil :edits edits)
           (cond (yours :not-saved)
-                ((save-buffer-with-care buffer :quiet quiet) :saved)
+                ((save-buffer-with-care buffer :quiet quiet :wait 0) :saved)
                 (t :refused))))
     (error (e) (princ-to-string e))))
 
@@ -133,8 +133,7 @@ it, then call THEN with that on the editor's thread (WORK-LATER), so that a
 command parses the file before its question without holding the editor up.
 TEXT is the text as a rope (BUFFER-TEXT), made a string on the job's thread.
 WORDS say what is being done, should it take long enough to be said."
-  (take-in-soon (work-later (current-buffer) "reading the entries" (lambda () (funcall work (rope-string text))) then
-                            :failed (lambda (said) (message "The entries were not read: ~a" said)))
+  (take-in-soon (work-later (current-buffer) "reading the entries" (lambda () (funcall work (rope-string text))) then)
                 0.2 words))
 
 (defparameter *password-command-seconds* 120
@@ -308,18 +307,40 @@ now agrees with its server, and say what was done."
 (defun sync-taken-in (job put)
   "Once what JOB, a sync, fetched is in the calendars' file, PUT what putting it
 there gave (PUT-INTO-CALENDARS): keep what each calendar now agrees with its
-server, and say what was done."
+server, in the background, and say what was done (SYNC-SAID). Until it is kept
+no other sync starts."
   (let ((passes (caldav-job-passes job)))
     ;; what each calendar agrees with its server is kept only once it is in the file
-    (if (or (eq put :refused) (stringp put))
-        (when (stringp put) (push (not-saved-words put) (caldav-job-failed job)))
-        (handler-case
-            (progn (mapc #'keep-calendar-state passes)
-                   (dolist (p passes)
-                     (when (calendar-pass-whole p)
-                       (setf (gethash (calendar-pass-url p) *quiet-calendars*)
-                             (cons (calendar-pass-ctag p) (calendar-pass-missing p))))))
-          (error (e) (push (format nil "the calendars' state not kept: ~a" e) (caldav-job-failed job)))))
+    (cond ((or (eq put :refused) (stringp put))
+           (when (stringp put) (push (not-saved-words put) (caldav-job-failed job)))
+           (sync-said job put))
+          ((some #'calendar-pass-kept passes)
+           (setf *sync-job*
+                 (work-later nil "keeping what the calendars agree with their servers"
+                             (lambda () (mapc #'keep-calendar-state passes) t)
+                             (lambda (kept)
+                               (declare (ignore kept))
+                               (calendars-kept passes)
+                               (sync-said job put))
+                             :failed (lambda (why)
+                                       (push (format nil "the calendars' state not kept: ~a" why)
+                                             (caldav-job-failed job))
+                                       (sync-said job put)))))
+          (t (calendars-kept passes)
+             (sync-said job put)))))
+
+(defun calendars-kept (passes)
+  "Note that each calendar of PASSES that ended whole agrees with its server as
+the pass says, for the syncs on their own that follow (*QUIET-CALENDARS*)."
+  (dolist (p passes)
+    (when (calendar-pass-whole p)
+      (setf (gethash (calendar-pass-url p) *quiet-calendars*)
+            (cons (calendar-pass-ctag p) (calendar-pass-missing p))))))
+
+(defun sync-said (job put)
+  "Say what JOB, a sync, did, PUT what putting what it fetched into the
+calendars' file gave (PUT-INTO-CALENDARS), and tell what failed."
+  (let ((passes (caldav-job-passes job)))
     ;; nothing sent, written or failed: the next sync needs the file only for a calendar changed there
     (setf *idle-sync* (and (eq (job-status job) :done) (null put) (null (caldav-job-failed job))
                            (notany (lambda (p) (plusp (calendar-pass-sent p))) passes)
@@ -379,9 +400,10 @@ own (CALDAV-JOB), and return its job; NIL, starting none, while a sync runs."
       (note-calendars-file job buffer)
       (start-job-thread job
                         (lambda (job)
-                          (sync-work job)
-                          (when (some #'calendar-pass-edits-p (caldav-job-passes job))
-                            (prepare-calendars-change job (sync-change job))))
+                          (let ((*entries-kept* (list nil)))
+                            (sync-work job)
+                            (when (some #'calendar-pass-edits-p (caldav-job-passes job))
+                              (prepare-calendars-change job (sync-change job)))))
                         :name "tuatara caldav"))))
 
 (defvar *next-sync* nil

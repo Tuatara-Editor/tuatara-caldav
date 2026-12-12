@@ -142,9 +142,21 @@ contents, as what the calendar in DIRECTORY agreed with its server."
 
 ;;; The Org file read
 
+(defvar *entries-kept* nil
+  "While a sync works on its own thread, a cons (TEXT . ENTRIES) holding the
+text of the calendars' file last read into entries and what it gave, so that
+the sync, which reads the same text to find its calendars and again to write
+what it fetched into it, reads it once; else NIL.")
+
 (defun file-entries (text)
-  "The entries of TEXT, the calendars' Org file, as the agenda reads them."
-  (org-agenda-file-entries (sync-file-path) text))
+  "The entries of TEXT, the calendars' Org file, as the agenda reads them. The
+text a sync read last on its own thread is not read again (*ENTRIES-KEPT*)."
+  (let ((kept *entries-kept*))
+    (if (and kept (eq (car kept) text))
+        (cdr kept)
+        (let ((entries (org-agenda-file-entries (sync-file-path) text)))
+          (when kept (setf (car kept) text (cdr kept) entries))
+          entries))))
 
 (defun calendar-sections (text entries)
   "The calendars of TEXT, whose ENTRIES are given: each a plist, :URL, :ENTRY

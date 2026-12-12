@@ -1560,6 +1560,28 @@ outcome."
         (when buffer (tuatara.buffer:kill-buffer buffer))
         (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))))
 
+(define-test (caldav sync-take-in-does-not-wait-for-the-save)
+  ;; the edits a sync puts in are saved without keeping the editor's thread waiting for the file to be written
+  (with-cs-state ()
+    (let* ((directory (merge-pathnames (format nil "tuatara-cs-wait-~d/" (sb-posix:getpid)) (uiop:temporary-directory)))
+           (file (namestring (merge-pathnames "calendars.org" directory)))
+           (caldav::*caldav-file* file)
+           (buffer nil) (waits '()))
+      (ensure-directories-exist file)
+      (unwind-protect
+           (progn
+             (with-open-file (out file :direction :output :if-exists :supersede) (format out "#+title: Calendars~%"))
+             (setf buffer (caldav::calendars-buffer))
+             (sb-int:encapsulate 'caldav::save-buffer-with-care 'cs-wait
+                                 (lambda (function &rest arguments)
+                                   (push (getf (rest arguments) :wait :not-given) waits)
+                                   (apply function arguments)))
+             (is eq :saved (cs-put-now (lambda (text) (concatenate 'string text (format nil "* Home~%"))) t))
+             (is equal '(0) waits))
+        (sb-int:unencapsulate 'caldav::save-buffer-with-care 'cs-wait)
+        (when buffer (tuatara.buffer:buffer-mark-saved buffer) (tuatara.buffer:kill-buffer buffer))
+        (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))))
+
 (define-test (caldav new-entry-already-on-the-server-fetched)
   ;; an entry with a UID the state does not know, as a calendars' file shared with another machine holds, whose
   ;; event is on the server: not sent, the server's event written into it; one whose event is not there is sent
@@ -1648,6 +1670,33 @@ outcome."
         (let ((pass (first (caldav::calendar-restore-job-passes job))))
           (true pass)
           (true (search "** Walk" (second (first (caldav::calendar-pass-incoming pass))))))))))
+
+(define-test (caldav entries-not-read-said-once)
+  ;; a calendar file that could not be read in the background is told in one sentence
+  (let ((started '()) (said '()) (buffer (tuatara.buffer:make-buffer "cs-read")))
+    (sb-int:encapsulate 'tuatara:start-job-thread 'held
+                        (lambda (f job work &rest arguments)
+                          (declare (ignore f arguments))
+                          (push (cons job work) started)))
+    (sb-int:encapsulate 'tuatara:take-in-soon 'held (lambda (f &rest arguments) (declare (ignore f arguments))))
+    (sb-int:encapsulate 'tuatara:current-buffer 'held (lambda (f) (declare (ignore f)) buffer))
+    (sb-int:encapsulate 'tuatara:message 'told
+                        (lambda (f control &rest arguments)
+                          (declare (ignore f))
+                          (push (apply #'format nil control arguments) said)))
+    (unwind-protect
+         (progn
+           (caldav::with-text-read "x" "reading" #'identity #'identity)
+           (let ((job (car (first started))))
+             (setf (tuatara.runtime:job-status job) :failed)
+             (caldav::job-take-in job))
+           (is = 1 (length said) "~s" said)
+           (false (search "were not read" (first said)) "~s" said))
+      (sb-int:unencapsulate 'tuatara:start-job-thread 'held)
+      (sb-int:unencapsulate 'tuatara:take-in-soon 'held)
+      (sb-int:unencapsulate 'tuatara:current-buffer 'held)
+      (sb-int:unencapsulate 'tuatara:message 'told)
+      (tuatara.buffer:kill-buffer buffer))))
 
 (define-test (caldav deleted-asked-at-a-short-prompt)
   ;; the calendars' file and the copies of the events are read in the background, the command returning at
@@ -1880,6 +1929,77 @@ outcome."
         (sb-int:unencapsulate 'tuatara.defaults::rope-line-hashes 'cs-threads)
         (let ((b (tuatara.buffer:find-buffer "calendars.org")))
           (when b (tuatara.buffer:buffer-mark-saved b) (tuatara.buffer:kill-buffer b)))))))
+
+(define-test (caldav a-sync-reads-the-calendars-file-once)
+  ;; the file is read into entries to find the calendars in it and again to write what was fetched into it:
+  ;; one reading serves both while the sync works on its thread
+  (with-cs-state ()
+    (with-test-directory (dir)
+      (let* ((org (namestring (merge-pathnames "calendars.org" dir)))
+             (server (make-cs-server))
+             (caldav::*caldav-file* org)
+             (caldav::*caldav-accounts* (list '(:name "Home" :url "https://cal.example.org/" :user "kiwi")))
+             (caldav::*transport* (cs-transport server))
+             (caldav::*sync-job* nil)
+             (caldav::*account-homes* (make-hash-table :test 'equal))
+             (readings 0)
+             (started '()))
+        (alexandria:write-string-into-file (format nil "#+title: Calendars~%") org)
+        (cs-server-put server "/kiwi/home/walk.ics"
+                       (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261120"))
+        (sb-int:encapsulate 'caldav::signed-in 'cs-once
+                            (lambda (function account)
+                              (declare (ignore function))
+                              (list* :password (copy-seq "p\"w") account)))
+        (sb-int:encapsulate 'tuatara:start-job-thread 'cs-once
+                            (lambda (function job work &rest keys)
+                              (declare (ignore function keys))
+                              (push (cons job work) started)
+                              job))
+        (sb-int:encapsulate 'caldav::org-agenda-file-entries 'cs-once
+                            (lambda (function &rest arguments)
+                              (incf readings)
+                              (apply function arguments)))
+        (unwind-protect
+             (progn
+               (caldav::start-sync nil)
+               (destructuring-bind (job . work) (first started)
+                 (funcall work job)
+                 (is = 1 (loop for p in (caldav::caldav-job-passes job) sum (caldav::calendar-pass-fetched p)))
+                 (true (caldav::calendars-file-job-edits job))
+                 (is = 1 readings)))
+          (sb-int:unencapsulate 'caldav::org-agenda-file-entries 'cs-once)
+          (sb-int:unencapsulate 'tuatara:start-job-thread 'cs-once)
+          (sb-int:unencapsulate 'caldav::signed-in 'cs-once)
+          (let ((b (tuatara.buffer:find-buffer "calendars.org")))
+            (when b (tuatara.buffer:buffer-mark-saved b) (tuatara.buffer:kill-buffer b))))))))
+
+(define-test (caldav a-sync-keeps-its-state-off-the-editor-thread)
+  ;; what the calendars agree with their servers is written once what a sync fetched is in the file, in the
+  ;; background, and no sync starts before it is
+  (with-cs-state ()
+    (let* ((server (make-cs-server)) (caldav::*account-homes* (make-hash-table :test 'equal))
+           (caldav::*sync-job* nil) (here sb-thread:*current-thread*) (writers '()))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261120"))
+      (let* ((pass (cs-pass server ""))
+             (job (caldav::make-caldav-job nil t)))
+        (setf (caldav::caldav-job-passes job) (list pass))
+        (true (caldav::calendar-pass-kept pass))
+        (sb-int:encapsulate 'caldav::write-calendar-state 'cs-off
+                            (lambda (function &rest arguments)
+                              (push sb-thread:*current-thread* writers)
+                              (apply function arguments)))
+        (unwind-protect
+             (progn
+               (caldav::sync-taken-in job nil)
+               (loop while (and caldav::*sync-job* (tuatara.runtime:job-running-p caldav::*sync-job*))
+                     do (sleep 0.01))
+               (tuatara.runtime:take-in-jobs)
+               (is = 1 (length writers))
+               (false (member here writers))
+               (is = 1 (length (nth-value 1 (caldav::read-calendar-state (caldav::calendar-pass-directory pass))))))
+          (sb-int:unencapsulate 'caldav::write-calendar-state 'cs-off))))))
 
 (define-test (caldav one-sync-at-a-time)
   ;; a sync asked for while one runs starts no second job; starting one copies no text on the asking thread
