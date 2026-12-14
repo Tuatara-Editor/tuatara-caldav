@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>caldav Manual</strong>
-<small>for Tuatara 0.90.60 and later</small>
+<small>for Tuatara 0.90.63 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -31,8 +31,10 @@
   and Tuatara's copies are wiped from memory once used. It is sent only to the
   server's own address, whatever the server's answers name.</li>
 <li>Every request goes through curl. The address is https, or http to this machine
-  alone (etesync-dav). A redirect elsewhere is not followed, and at most five
-  redirects are taken.</li>
+  alone (etesync-dav). A server elsewhere cannot send a request to this
+  machine, by a redirect or by an address in its answer, nor a bridge here one
+  to a server elsewhere, and at most five redirects are taken. A request to
+  this machine never goes through a proxy.</li>
 <li>Tuatara talks https to every other computer. With Tailscale the calendars
   travel inside your own private, encrypted network as well.</li>
 <li>Radicale listens to its own computer alone, Tailscale's https address is for
@@ -57,6 +59,9 @@
   its times), and no more than four rules of one event or time zone are read.
   Past that, the file's rules give no more times.</li>
 </ul>
+<p>An account's server written with its default port (<code>https://host:443/</code>) and
+without it (<code>https://host/</code>) is one server, so the hrefs it answers with are
+accepted either way.</p>
 <h2 id="when-nothing-is-said"><span class="num">6.3</span> When nothing is said</h2>
 <p>If there are no messages at all, the sync was not started: <kbd>C-c s s</kbd> is not
 bound where you pressed it (chapter 4). Start with <kbd>C-c s l</kbd>, which only asks
@@ -76,6 +81,9 @@ server</code>, <code>Could not resolve host</code>, <code>Operation timed out</c
   this device (<code>tailscale status</code>).</li>
 <li><code>is not https, nor on this machine</code>: an <code>http://</code> address of another computer.
   Use its <code>https://...ts.net/</code> address (chapter 2, B, step 7).</li>
+<li><code>is not where the server of ... may send a request</code>: the server's answer
+  named an address on this machine, or the bridge on this machine named one
+  elsewhere. The server is not one to trust with your calendars.</li>
 <li><code>is no address of the form https://host/path</code>: the address names a user
   before its host (<code>https://you@host/</code>). Take the user out; it goes in <code>:user</code>.
   A server that sends a request on to such an address is not followed.</li>
