@@ -12,8 +12,10 @@ What the package never does, what it refuses, and how to find a fault.
   and Tuatara's copies are wiped from memory once used. It is sent only to the
   server's own address, whatever the server's answers name.
 - Every request goes through curl. The address is https, or http to this machine
-  alone (etesync-dav). A redirect elsewhere is not followed, and at most five
-  redirects are taken.
+  alone (etesync-dav). A server elsewhere cannot send a request to this
+  machine, by a redirect or by an address in its answer, nor a bridge here one
+  to a server elsewhere, and at most five redirects are taken. A request to
+  this machine never goes through a proxy.
 - Tuatara talks https to every other computer. With Tailscale the calendars
   travel inside your own private, encrypted network as well.
 - Radicale listens to its own computer alone, Tailscale's https address is for
@@ -39,6 +41,10 @@ A calendar file comes from elsewhere and is never trusted.
   its times), and no more than four rules of one event or time zone are read.
   Past that, the file's rules give no more times.
 
+An account's server written with its default port (=https://host:443/=) and
+without it (=https://host/=) is one server, so the hrefs it answers with are
+accepted either way.
+
 ** When nothing is said
 
 If there are no messages at all, the sync was not started: ~C-c s s~ is not
@@ -61,6 +67,9 @@ server=, =Could not resolve host=, =Operation timed out=).
   this device (=tailscale status=).
 - =is not https, nor on this machine=: an =http://= address of another computer.
   Use its =https://...ts.net/= address (chapter 2, B, step 7).
+- =is not where the server of ... may send a request=: the server's answer
+  named an address on this machine, or the bridge on this machine named one
+  elsewhere. The server is not one to trust with your calendars.
 - =is no address of the form https://host/path=: the address names a user
   before its host (=https://you@host/=). Take the user out; it goes in =:user=.
   A server that sends a request on to such an address is not followed.

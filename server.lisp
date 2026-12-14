@@ -119,9 +119,10 @@ machine alone."
     (and scheme (or (string= scheme "https") (own-machine-p host)))))
 
 (defun redirect-allowed-p (from to)
-  "True when an answer from the web address FROM may send its request on to
-TO: by the same scheme, and to this machine only from this machine, so that a
-server elsewhere cannot have a request sent to a service here."
+  "True when an answer from the web address FROM may send a request on to TO,
+by a redirect or by an address it names: by the same scheme, and to this
+machine only from this machine, so that a server elsewhere cannot have a
+request sent to a service here."
   (multiple-value-bind (scheme host) (url-parts from)
     (multiple-value-bind (to-scheme to-host) (url-parts to)
       (and scheme to-scheme (string= scheme to-scheme)
@@ -185,7 +186,8 @@ names in small letters."
 and BODY (text, or NIL) with it, signed in as USER with PASSWORD, given on
 curl's standard input: three values, the answer's status, its headers and its
 body. An answer of more than *LARGEST-ANSWER* octets stops curl, whether or
-not the server says its length first."
+not the server says its length first. A request to this machine goes to it
+straight, never through a proxy."
   (let ((curl (find-program "curl")))
     (unless curl (caldav-fail "curl is not installed: syncing calendars needs it"))
     ;; a line break would end curl's line of the name and password and begin another
@@ -206,6 +208,8 @@ not the server says its length first."
                                                "--request" method "--dump-header" head-file
                                                "--write-out" (format nil "~%%{http_code}~%%{errormsg}")
                                                "--config" "-")
+                                         ;; a proxy the environment names may be on another machine
+                                         (and (own-machine-p (nth-value 1 (url-parts url))) (list "--noproxy" "*"))
                                          (loop for (name . value) in headers
                                                append (list "--header" (format nil "~a: ~a" name (one-line value))))
                                          (and body (list "--data-binary" (concatenate 'string "@" body-file)))
@@ -237,22 +241,43 @@ number, or NIL) and why."
             (ignore-errors (parse-integer (string-trim " " (subseq said (min (length said) (1+ before)) last))))
             (one-line (subseq said (min (length said) (1+ last)))))))
 
+(defun host-and-port (url)
+  "The host of the web address (URL) and its port, two values: the port a
+number, the scheme's own (443 for https, 80 for http) when URL names none, or
+as written when it is no number. NIL when URL is no web address."
+  (multiple-value-bind (scheme host) (url-parts url)
+    (when scheme
+      (let ((colon (position #\: host :from-end t)))
+        (if (and colon (not (find #\] host :start colon)))
+            (let ((port (subseq host (1+ colon))))
+              (values (subseq host 0 colon)
+                      (cond ((zerop (length port)) (if (string= scheme "https") 443 80))
+                            ((whole-number port :digits-only t :most-digits 5))
+                            (t port))))
+            (values host (if (string= scheme "https") 443 80)))))))
+
 (defun on-account-server-p (account url)
   "True when the web address (URL) is on the server of ACCOUNT's address: the
-same host and port."
-  (equalp (nth-value 1 (url-parts url)) (nth-value 1 (url-parts (getf account :url)))))
+same host, in any case, and the same port, said or the scheme's own."
+  (multiple-value-bind (host port) (host-and-port url)
+    (multiple-value-bind (account-host account-port) (host-and-port (getf account :url))
+      (and host account-host (equalp host account-host) (equalp port account-port)))))
 
 (defun request (account method url &key headers body (redirects *most-redirects*))
   "Make the request METHOD to web address (URL) for ACCOUNT, as *TRANSPORT*
 does, following redirects to addresses that may be reached by the same scheme,
 to this machine only from it (REDIRECT-ALLOWED-P), and with ACCOUNT's password
 only to its own server: three values, the answer's status, its headers and its
-body, and the address answering as a fourth."
+body, and the address answering as a fourth. URL is held to the rule of a
+redirect from ACCOUNT's own address, since it may be one its server named."
   (unless (url-allowed-p url)
     (caldav-fail (if (url-parts url)
                      "~a is not https, nor on this machine: not reached"
                      "~a is no address of the form https://host/path: not reached")
                  url))
+  (let ((home (getf account :url)))
+    (when (and home (not (redirect-allowed-p home url)))
+      (caldav-fail "~a is not where the server of ~a may send a request: not reached" url (getf account :name))))
   ;; an account's password goes to its own server alone, whatever an answer names
   (when (and (getf account :user) (getf account :url) (not (on-account-server-p account url)))
     (caldav-fail "~a is not on the server of ~a: not reached with its password" url (getf account :name)))

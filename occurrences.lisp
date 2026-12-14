@@ -26,12 +26,16 @@ changed.")
                  :documentation "The ICAL-TIME of ICAL-OCCURRENCE as its rule gave it, NIL for a component that does
 not recur."))
 
+(defparameter *utc* (fixed-time-zone 0 "UTC")
+  "Coordinated Universal Time (UTC), the zone of a time written with a Z, one
+for all of them.")
+
 (defun time-zone-of (time zones floating)
   "The time zone TIME, an ICAL-TIME, is in: Coordinated Universal Time (UTC),
 the zone ZONES gives for its time zone identifier (TZID), or FLOATING for a
 floating time or a TZID of no zone."
   (let ((zone (ical-time-zone time)))
-    (cond ((eq zone :utc) (fixed-time-zone 0 "UTC"))
+    (cond ((eq zone :utc) *utc*)
           ((stringp zone) (or (funcall zones zone) floating))
           (t floating))))
 

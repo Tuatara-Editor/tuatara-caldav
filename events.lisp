@@ -894,13 +894,15 @@ Its rules are held to the steps of WITH-STEPS-TOGETHER."
            (ranges (mapcar (lambda (r) (format nil "~a--~a" (first r) (second r))) (agenda-entry-get entry :ranges)))
            (task (and (agenda-entry-get entry :todo-type) (agenda-entry-get entry :deadline)
                       (null stamps) (null ranges)))
-           (times (cond (task nil)
+           (rule (entry-property entry *rule-property*))
+           (times (cond ((or task rule) nil)
                         ((or stamps ranges)
-                         ;; in the order written
-                         (let ((text (agenda-entry-get entry :text)) (from (agenda-entry-get entry :position)))
-                           (sort (append stamps ranges) #'<
-                                 :key (lambda (stamp)
-                                        (or (search stamp text :start2 from :end2 (agenda-entry-get entry :end)) 0)))))
+                         ;; in the order written, each looked for once
+                         (let ((text (agenda-entry-get entry :text))
+                               (from (agenda-entry-get entry :position))
+                               (end (agenda-entry-get entry :end)))
+                           (flet ((placed (stamp) (cons (or (search stamp text :start2 from :end2 end) 0) stamp)))
+                             (mapcar #'cdr (stable-sort (mapcar #'placed (append stamps ranges)) #'< :key #'car)))))
                         ((and (agenda-entry-get entry :scheduled)
                               (char= (char (agenda-entry-get entry :scheduled) 0) #\<))
                          (list (agenda-entry-get entry :scheduled)))))
@@ -911,7 +913,7 @@ Its rules are held to the steps of WITH-STEPS-TOGETHER."
                           (cond (cancelled-tag "CANCELLED")
                                 ((and was (plusp (length was)) (string/= was "CANCELLED")) was))))))
       (cond (task (entry-task-components entry uid agreed zone said status-of))
-            ((or (entry-property entry *rule-property*) (and (null times) (agreed-members agreed uid)))
+            ((or rule (and (null times) (agreed-members agreed uid)))
              ;; times written out, or none written (all before the days written): the
              ;; calendar's stand, the rest as the entry says
              (entry-kept-components uid agreed said status-of))

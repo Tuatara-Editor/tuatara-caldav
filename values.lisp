@@ -128,7 +128,8 @@ it counts (weeks seven each), and the seconds. NIL when VALUE is no duration."
          (days 0)
          (seconds 0)
          (any nil)
-         (timep nil))
+         (timep nil)
+         (any-time nil))
     (when (and (< at end) (find (char value at) "+-"))
       (when (char= (char value at) #\-) (setf sign -1))
       (incf at))
@@ -147,8 +148,9 @@ it counts (weeks seven each), and the seconds. NIL when VALUE is no duration."
                      (#\M (unless timep (return-from read-ical-duration nil)) (incf seconds (* 60 n)))
                      (#\S (unless timep (return-from read-ical-duration nil)) (incf seconds n))
                      (t (return-from read-ical-duration nil)))
-                   (setf any t at (1+ stop)))))
-    (and any (values (* sign days) (* sign seconds)))))
+                   (setf any t any-time timep at (1+ stop)))))
+    ;; a T says a time follows it
+    (and any (or (not timep) any-time) (values (* sign days) (* sign seconds)))))
 
 (defun ical-duration-text (days seconds)
   "DAYS and SECONDS, both of one sign, as a duration is written: P1D, PT1H30M,

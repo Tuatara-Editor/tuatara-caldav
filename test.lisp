@@ -108,7 +108,7 @@ before TO, local times all, the first MOST of them."
   (is equal '(0 5400) (multiple-value-list (caldav::read-ical-duration "PT1H30M")))
   (is equal '(-14 -7200) (multiple-value-list (caldav::read-ical-duration "-P2WT2H")))
   (is equal '(0 15) (multiple-value-list (caldav::read-ical-duration "PT15S")))
-  (dolist (bad (list "P" "1D" "PT1D" "P1H" "PTT1H" "P1.5D" "P1234567890123D"
+  (dolist (bad (list "P" "1D" "P1DT" "P1WT" "PT1D" "P1H" "PTT1H" "P1.5D" "P1234567890123D"
                     ;; digits of other scripts: Arabic-Indic one, full-width three
                     (format nil "P~cD" (code-char #x661)) (format nil "PT~cH" (code-char #xFF13))))
     (false (caldav::read-ical-duration bad) "~a is no duration" bad))
@@ -908,6 +908,54 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
     (is string= "http://127.0.0.1:5233/cal" (nth-value 3 (caldav::request '() "GET" "http://localhost:5232/")))
     (false (caldav::redirect-allowed-p "https://localhost/" "http://localhost/"))))
 
+(define-test (caldav account-server-with-its-port-said-or-not)
+  ;; a port said or left to the scheme is one server; another port, or another host, is not
+  (let ((account '(:name "Home" :url "https://Cal.Example.org/dav/")))
+    (true (caldav::on-account-server-p account "https://cal.example.org:443/dav/a.ics"))
+    (true (caldav::on-account-server-p account "https://cal.example.org/x"))
+    (false (caldav::on-account-server-p account "https://cal.example.org:8443/x"))
+    (false (caldav::on-account-server-p account "https://cal.example.org.evil.example/x")))
+  (let ((account '(:name "Here" :url "http://[::1]:80/")))
+    (true (caldav::on-account-server-p account "http://[::1]/a"))
+    (false (caldav::on-account-server-p account "http://[::1]:5232/a"))))
+
+;; an address a server's answer names is held to the rule of a redirect from the account's own address
+(define-test (caldav named-addresses-held-as-redirects)
+  (let* ((asked '())
+         (caldav::*transport* (lambda (method url &rest r) (declare (ignore method r))
+                                (push url asked)
+                                (values 200 '() "")))
+         (open '(:name "Open" :url "https://cal.example.org/dav/"))
+         (here '(:name "Here" :url "http://localhost:37358/")))
+    ;; a server elsewhere names a service on this machine: never asked, with or without a user
+    (fail (caldav::request open "GET" "http://127.0.0.1:8080/admin/x") 'caldav::caldav-error)
+    (fail (caldav::request open "DELETE" "http://localhost:8080/admin/x") 'caldav::caldav-error)
+    (fail (caldav::request open "PUT" "https://localhost/admin/x") 'caldav::caldav-error)
+    (fail (caldav::request (list* :user "kiwi" open) "GET" "https://[::1]/x") 'caldav::caldav-error)
+    ;; a bridge on this machine names a server elsewhere: not asked either
+    (fail (caldav::request here "GET" "https://cal.example.org/x") 'caldav::caldav-error)
+    (false asked)
+    ;; the account's own server, another https server, and this machine from this machine are asked
+    (caldav::request open "GET" "https://cal.example.org/dav/a.ics")
+    (caldav::request open "GET" "https://other.example.net/a.ics")
+    (caldav::request here "GET" "http://127.0.0.1:37358/a.ics")
+    (is = 3 (length asked)))
+  ;; an href of a sync answer to this machine is not fetched
+  (let* ((asked '())
+         (caldav::*transport*
+           (lambda (method url &key body &allow-other-keys)
+             (push (list method url) asked)
+             ;; a server that will not fetch several at once, so that each is asked for alone
+             (if (and body (search "calendar-multiget" body))
+                 (values 403 '() "")
+                 (values 207 '()
+                         (cs-multistatus (cs-ok "http://127.0.0.1:8080/admin/x" "<d:getetag>\"1\"</d:getetag>"))))))
+         (account '(:name "Open" :url "https://cal.example.org/"))
+         (calendar '(:url "https://cal.example.org/home/")))
+    (let ((changed (caldav::calendar-changes account calendar nil)))
+      (fail (caldav::fetch-events account calendar (mapcar #'car changed)) 'caldav::caldav-error))
+    (false (find "http://127.0.0.1:8080/admin/x" asked :key #'second :test #'string=))))
+
 (define-test (caldav calendars-synced-both-ways)
   (with-cs-state ()
     (let ((server (make-cs-server)))
@@ -1654,6 +1702,19 @@ outcome."
                                                 :zone (cs-zone) :now (cs-now))))
     (true (< (- (get-internal-run-time) start) (floor internal-time-units-per-second 2)))))
 
+(define-test (caldav state-files-kept-inside-their-directory)
+  ;; an event of the state whose file names a path, or nothing, is left out; the names written are kept
+  (with-test-directory (dir)
+    (alexandria:write-string-into-file
+     (with-output-to-string (out)
+       (format out "token~ct1~%" #\Tab)
+       (loop for file in '("abc123.ics" "../../outside.ics" "/etc/passwd" "" "a/b.ics" "..")
+             for i from 0
+             do (format out "event~@{~c~a~}~%" #\Tab (format nil "u~d" i) #\Tab "e" #\Tab file #\Tab "uid")))
+     (merge-pathnames "state" dir))
+    (let ((events (nth-value 1 (caldav::read-calendar-state (namestring dir)))))
+      (is equal '("abc123.ics") (mapcar #'caldav::agreed-file events)))))
+
 (define-test (caldav entries-put-back-in-the-background)
   ;; an entry deleted here and put back: written by a job's work, as the server has it
   (with-cs-state ()
@@ -2069,8 +2130,9 @@ outcome."
         (let ((b (tuatara.buffer:find-buffer "calendars.org")))
           (when b (tuatara.buffer:buffer-mark-saved b) (tuatara.buffer:kill-buffer b)))))))
 
-(define-test (caldav requests-not-globbed)
-  ;; a web address holding brackets or braces is one request, never a range curl spreads into several
+(defun cs-curl-arguments (url)
+  "The arguments CURL-REQUEST gives curl for a GET of URL, as a fake curl
+that answers 200 at once records them: a list of strings."
   (with-test-directory (dir)
     (let ((curl (namestring (merge-pathnames "curl" dir)))
           (given (namestring (merge-pathnames "given" dir))))
@@ -2079,10 +2141,22 @@ outcome."
        curl)
       (sb-posix:chmod curl #o755)
       (with-environment-variable ("PATH" (format nil "~a:/usr/bin:/bin" (string-right-trim "/" (namestring dir))))
-        (ignore-errors (caldav::curl-request "GET" "https://cal.example.invalid/a[1-2].ics")))
-      (let ((arguments (uiop:read-file-lines given)))
-        (true (member "--globoff" arguments :test #'string=) "~s" arguments)
-        (is string= "https://cal.example.invalid/a[1-2].ics" (car (last arguments)))))))
+        (ignore-errors (caldav::curl-request "GET" url)))
+      (uiop:read-file-lines given))))
+
+(define-test (caldav requests-not-globbed)
+  ;; a web address holding brackets or braces is one request, never a range curl spreads into several
+  (let ((arguments (cs-curl-arguments "https://cal.example.invalid/a[1-2].ics")))
+    (true (member "--globoff" arguments :test #'string=) "~s" arguments)
+    (is string= "https://cal.example.invalid/a[1-2].ics" (car (last arguments)))))
+
+(define-test (caldav requests-here-not-through-a-proxy)
+  ;; a proxy the environment names is passed by for this machine, its password in clear otherwise; a
+  ;; server elsewhere is left to the proxy settings
+  (let ((here (cs-curl-arguments "http://localhost:37358/kiwi/"))
+        (there (cs-curl-arguments "https://cal.example.invalid/")))
+    (true (search '("--noproxy" "*") here :test #'string=) "~s" here)
+    (false (member "--noproxy" there :test #'string=) "~s" there)))
 
 (defun cs-calls (name function)
   "How many times the function NAME was called while FUNCTION ran, and what
@@ -2657,3 +2731,38 @@ says and the days its rule gives, from START for DAYS days, two lists."
                   (lambda () (caldav::icalendar-occurrences calendar from (+ from (* 86400 2000)) :zone (cs-zone))))
       (true (>= (length found) 2000))
       (true (<= calls (* 2 (length found))) "~d calls" calls))))
+
+(define-test (caldav empty-line-goes-on-nothing)
+  ;; a line beginning with a blank after an empty line is a line of its own, not one going on the empty line
+  (let ((lines '()))
+    (caldav::map-unfolded-lines (lambda (line number) (push (list number line) lines))
+                                (format nil "BEGIN:VEVENT~%~% X-A:1~%SUMMARY:a~% b~%END:VEVENT~%"))
+    (is equal '((1 "BEGIN:VEVENT") (3 " X-A:1") (4 "SUMMARY:ab") (6 "END:VEVENT")) (nreverse lines))))
+
+(define-test (caldav one-zone-for-utc-times)
+  ;; every time in UTC is in one zone, so that one already on its clock is not worked out again
+  (let ((a (caldav::universal-ical-time 3000000000)) (b (caldav::universal-ical-time 3100000000))
+        (none (lambda (name) (declare (ignore name)) nil)))
+    (true (eq (caldav::time-zone-of a none nil) (caldav::time-zone-of b none nil)))
+    (multiple-value-bind (calls local)
+        (cs-calls 'tuatara:zone-universal-time
+                  (lambda () (caldav::local-in a (caldav::time-zone-of b none nil) none nil)))
+      (is = 0 calls)
+      (is = (caldav::ical-local a) local))))
+
+(define-test (caldav headings-of-one-title-told-apart)
+  ;; a calendar named as a heading there already gets its account's name after it; a name not taken is kept
+  (flet ((pass (url name account)
+           (let ((pass (caldav::make-calendar-pass url name "/nonexistent/" account)))
+             (setf (caldav::calendar-pass-incoming pass) (list (list "u" (format nil "** Walk~%") nil)))
+             pass)))
+    (let ((text (caldav::merged-text (format nil "* Personal~%:PROPERTIES:~%:CALENDAR: https://a.example/p/~%:END:~%")
+                                     (list (pass "https://b.example/p/" "Personal" "Work")
+                                           (pass "https://b.example/f/" "Family" "Work")))))
+      (true (search (format nil "~%* Personal (Work)~%:PROPERTIES:~%:CALENDAR: https://b.example/p/") text) "~a" text)
+      (true (search (format nil "~%* Family~%") text) "~a" text))
+    ;; two new in one sync: the first keeps the name
+    (let ((text (caldav::merged-text "" (list (pass "https://a.example/p/" "Personal" "Home")
+                                              (pass "https://b.example/p/" "Personal" "Work")))))
+      (is = 1 (cl-ppcre:count-matches "\\* Personal \\(" text))
+      (true (search (format nil "* Personal~%") text) "~a" text))))

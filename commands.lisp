@@ -262,7 +262,7 @@ and the file is read only when one did change."
             (dolist (calendar (chosen-calendars account (account-calendars account)))
               (job-check-stop)
               ;; the pass is the job's before it begins: what a sync failing or stopped part way did is kept
-              (let ((pass (calendar-pass-for calendar))
+              (let ((pass (calendar-pass-for calendar account))
                     (quiet (and (caldav-job-idle job) (getf calendar :ctag)
                                 (gethash (getf calendar :url) *quiet-calendars*))))
                 (push pass (caldav-job-passes job))

@@ -99,7 +99,10 @@ when that is not known."))
 (defun read-calendar-state (directory)
   "What the calendar kept in DIRECTORY last agreed with its server, three
 values: its sync token (NIL for none), its events, a list of AGREED, and the
-calendar's tag of its contents (ctag) then, or NIL."
+calendar's tag of its contents (ctag) then, or NIL. An event whose file is
+not one of the names the state is written with (letters and digits, then
+.ics) is left out, so that no file outside DIRECTORY is read, written or
+removed for it."
   (let ((text (ignore-errors (file-text (path-join directory "state") :limit *icalendar-largest*)))
         (token nil) (events '()) (ctag nil))
     (when text
@@ -110,7 +113,8 @@ calendar's tag of its contents (ctag) then, or NIL."
                  (if (string= (first fields) "token")
                      (setf token (second fields))
                      (setf ctag (second fields))))
-                ((and (string= (first fields) "event") (<= 5 (length fields) 6))
+                ((and (string= (first fields) "event") (<= 5 (length fields) 6)
+                      (cl-ppcre:scan "^[0-9A-Za-z]+\\.ics\\z" (fourth fields)))
                  (destructuring-bind (url etag file uid &optional hash) (rest fields)
                    (push (make-agreed url (and (plusp (length etag)) etag) file uid
                                       (and hash (parse-integer hash :radix 36 :junk-allowed t)))
@@ -354,10 +358,12 @@ time stamp (DTSTAMP) and SEQUENCE left out, words compared as words, sorted."
 
 ;;; A sync
 
-(define-record (calendar-pass (:constructor make-calendar-pass (url name directory)))
-  "What one sync did with the calendar at web address (URL), called NAME, whose state is in DIRECTORY."
+(define-record (calendar-pass (:constructor make-calendar-pass (url name directory &optional account)))
+  "What one sync did with the calendar at web address (URL), called NAME, of the account called ACCOUNT, whose
+state is in DIRECTORY."
   (url nil :documentation "The web address of the calendar CALENDAR-PASS synced.")
   (name nil :documentation "The name of the calendar CALENDAR-PASS synced.")
+  (account nil :documentation "The name of the account of the calendar CALENDAR-PASS synced, or NIL.")
   (directory nil :documentation "The directory the state of the calendar CALENDAR-PASS synced is kept in.")
   (incoming nil
             :documentation "The events CALENDAR-PASS writes into the calendar's entries, each (UID TEXT CONFLICT),
@@ -425,14 +431,14 @@ them up in one step."
 (defparameter *most-fetched* 2000
   "The most events of one calendar a sync fetches; the next sync fetches the rest.")
 
-(defun calendar-pass-for (calendar)
-  "A CALENDAR-PASS for syncing CALENDAR, a plist of ACCOUNT-CALENDARS, that
-has done nothing yet."
+(defun calendar-pass-for (calendar &optional account)
+  "A CALENDAR-PASS for syncing CALENDAR, a plist of ACCOUNT-CALENDARS, of
+ACCOUNT, that has done nothing yet."
   (let ((url (getf calendar :url)))
-    (make-calendar-pass url (getf calendar :name) (calendar-directory url))))
+    (make-calendar-pass url (getf calendar :name) (calendar-directory url) (getf account :name))))
 
 (defun sync-calendar (account calendar section &key (zone (system-time-zone)) (now (get-universal-time))
-                                                    (pass (calendar-pass-for calendar)))
+                                                    (pass (calendar-pass-for calendar account)))
   "Sync CALENDAR, a plist of ACCOUNT-CALENDARS, with SECTION, its heading in the
 calendars' file read when the sync began (or NIL): send what changed here,
 fetch what changed there, and write each event fetched as its entry, noting
@@ -645,13 +651,18 @@ time zone the events hold is read once (*VTIMEZONES-READ*)."
 
 ;;; Written into the file
 
-(defun section-heading (pass)
-  "The heading of the calendar PASS synced, for a file that has none yet."
-  (format nil
-          "* ~a~%:PROPERTIES:~%:~a: ~a~%:END:~%"
-          (heading-words (calendar-pass-name pass))
-          *calendar-property*
-          (property-words (calendar-pass-url pass))))
+(defun section-heading (pass taken)
+  "The heading of the calendar PASS synced, for a file that has none yet, and
+its title as a second value: the calendar's name, with its account's name after
+it, \"Personal (Work)\", when TAKEN, a table of the titles of the file's top
+headings, holds the name already."
+  (let* ((name (heading-words (calendar-pass-name pass)))
+         (title (if (and (gethash name taken) (calendar-pass-account pass))
+                    (heading-words (format nil "~a (~a)" (calendar-pass-name pass) (calendar-pass-account pass)))
+                    name)))
+    (values (format nil "* ~a~%:PROPERTIES:~%:~a: ~a~%:END:~%" title *calendar-property*
+                    (property-words (calendar-pass-url pass)))
+            title)))
 
 (defun on-new-line (text at)
   "A line break when the place AT of TEXT is not at a line's start, else nothing."
@@ -664,10 +675,15 @@ under its calendar. The entries of events deleted there are deleted, or kept
 with lines of yours in them as REMOVED-ENTRY says. The entries cancelled here
 whose events were deleted there are tagged removed. Your copy of an entry that
 changed on both sides is put beside it, tagged conflict. New events' UIDs go
-in their entries, and each calendar that has no heading gets one.
+in their entries, and each calendar that has no heading gets one, named as
+SECTION-HEADING names it.
 The entries' texts are made by the sync; here they are only put in place."
   (let* ((entries (file-entries text))
          (sections (calendar-sections text entries))
+         (taken (let ((table (make-hash-table :test 'equal)))
+                  (dolist (e entries table)
+                    (when (= 1 (agenda-entry-get e :level))
+                      (setf (gethash (agenda-entry-get e :title) table) t)))))
          (edits '()) (appended '()))
     (flet ((edit (start end replacement) (push (list start end replacement) edits)))
       (dolist (pass passes)
@@ -723,7 +739,9 @@ The entries' texts are made by the sync; here they are only put in place."
                   (edit (getf section :end)
                         (getf section :end)
                         (concatenate 'string (on-new-line text (getf section :end)) events))
-                  (push (concatenate 'string (section-heading pass) events) appended)))))))
+                  (multiple-value-bind (heading title) (section-heading pass taken)
+                    (setf (gethash title taken) t)
+                    (push (concatenate 'string heading events) appended))))))))
     ;; one pass over the text, the edits in their order, one that begins inside the one before left out
     (with-output-to-string (out)
       (let ((at 0))

@@ -141,7 +141,8 @@ feed (LF) or line feed alone."
                      ;; a folded line goes on the one before
                      (write-string text line :start (1+ at) :end stop)
                      (progn (flush)
-                            (setf line-number number has t)
+                            ;; an empty line is nothing a line after it goes on
+                            (setf line-number number has (< at stop))
                             (write-string text line :start at :end stop)))
                  (setf at (1+ newline))
                  (incf number)))

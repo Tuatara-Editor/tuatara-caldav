@@ -36,7 +36,9 @@ is.
   "The accounts whose calendars are synced.
 Each is a Calendaring Extensions to WebDAV (CalDAV) account, a list of
 keywords and values:
-- :NAME: what its calendars' headings are named after (\"EteSync\").
+- :NAME: the account's name in messages and in the list of calendars
+  (\"EteSync\"). A calendar's heading is named as its server names it, with
+  this name after it when another heading has that title: \"Personal (Work)\".
 - :URL: the server's address, https, or http to this machine alone (EteSync's
   own bridge, etesync-dav, at http://localhost:37358/).
 - :USER: the name it signs in with.
