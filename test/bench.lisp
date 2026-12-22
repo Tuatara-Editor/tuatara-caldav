@@ -313,7 +313,7 @@ an empty calendars' file of its own, and time what its sync puts into the file."
                               (let ((t0 (tuatara.bench::monotonic-seconds)))
                                 (multiple-value-prog1 (apply function arguments)
                                   (format t "~&SPEED caldav   ~:[in a job~;on the editor's thread~], ~(~a~): ~,1f ms~%"
-                                          (eq sb-thread:*current-thread* sb-thread:*main-thread*) name
+                                          (eq sb-thread:*current-thread* (sb-thread:main-thread)) name
                                           (speed-ms t0))))))))
     (sb-int:encapsulate 'caldav::put-calendars-edits 'bench
                         (lambda (function &rest arguments)

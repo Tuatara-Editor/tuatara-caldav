@@ -9,9 +9,10 @@ Each event or task is one heading. Its UID is kept in the =UID= property.
 
 - =SUMMARY= is the heading.
 - =DTSTART=, =DTEND= and =DURATION= are an active timestamp on your computer's
-  clock, such as =<2026-11-03 Tue 09:00-10:00>=, a range for several days.
-  A time range that ends before it starts, =22:00-06:00=, ends on the next
-  day, in a timestamp and in a date by rule alike.
+  clock as it was when the entry was written (see below), such as =<2026-11-03
+  Tue 09:00-10:00>=, a range for several days. A time range that ends before it
+  starts, =22:00-06:00=, ends on the next day, in a timestamp and in a date by
+  rule alike.
 - A weekly, monthly or yearly rule that Org's repeater can say is the repeater:
   =+1w=, =+2w=, =+1m=, =+1y=.
 - A rule such as the second Tuesday, Mondays and Fridays, every other week on
@@ -25,16 +26,46 @@ Each event or task is one heading. Its UID is kept in the =UID= property.
   time elsewhere (~C-c C-s~) write the same notes. A change the calendar made
   to one time's title, place or end alone is not written, and is sent back as
   it was; it is dropped only when its time is cancelled, or no longer one of
-  the event's. A moved time keeps its own title and place. Taking a note of a
-  move away puts that time back where the rule has it.
+  the event's. A moved time keeps its own title, place and length. Taking a
+  note of a move away puts that time back where the rule has it. When you move
+  the whole event to another time of day, the times cancelled, moved and changed
+  stay those of the same days.
 - A rule Org cannot say, such as the last weekday of a month, is each time
-  written out within the days kept (a year back, two ahead, at most 500 times),
-  with the rule in the =RRULE= property. These times belong to the calendar and
-  are never sent back.
+  written out within the days kept: two years ahead and a year back, at most 500
+  times, those ahead first. The rule is in the =RRULE= property, and when the
+  event goes on after the times written, =WRITTEN-UNTIL= holds the last day they
+  cover. A sync writes the times after them once half of them are past, and
+  changes nothing else in the entry. These times belong to the calendar and are
+  never sent back. A timestamp of your own on a line beside them stays. Such
+  an entry without a =UID=, a copy for one, is sent as a new event in the
+  plainest form calendars agree on: it starts at the first time written that
+  its rule gives, a time of the rule not written is left out (=EXDATE=), one
+  written that the rule does not give is added (=RDATE=), and one the rule
+  gives that lasts otherwise is a change of that time (=RECURRENCE-ID=). When
+  =WRITTEN-UNTIL= says the event goes on, so does its rule; else the rule
+  ends at the last time written. Times before the first written are not sent.
+  A rule that ends after a count (=COUNT=) and goes on after the times written
+  is not sent: the count is from a start the entry does not hold. The sync
+  names the entry; write its rule with an end day (=UNTIL=) in place of the
+  count. Nor is one of two rules that goes on, each with its times from its
+  own start.
 - A task's =DUE=, =DTSTART= and =COMPLETED= are =TODO= with =DEADLINE=,
-  =SCHEDULED=, =DONE= and =CLOSED=.
+  =SCHEDULED=, =DONE= and =CLOSED=. What the calendar has as a task stays one,
+  with a date or without; a new one is a =TODO= with a =DEADLINE=. Its dates are
+  those two alone: a timestamp in its text is yours, and is not sent. One that
+  repeats has its rule in the =RRULE= property, kept as the calendar wrote it.
+  Marked =DONE=, it moves on at the next sync to its next time, as a repeater
+  of Org does: =TODO= again, its =DEADLINE= and =SCHEDULED= moved, the times the
+  rule leaves out passed over in whatever zone they are written, and so on the
+  server too. A =COUNT= in its rule is lowered by every time passed, those left
+  out too. Done at its last time, it is done for good. A task with two rules
+  stays done, as the times of each would move apart: set its next time by
+  hand.
 - =LOCATION= is the =LOCATION= property.
-- =CATEGORIES= are tags. =Public Holiday= is =Public_Holiday=.
+- =CATEGORIES= are tags. =Public Holiday= is =Public_Holiday=. A category named
+  =cancelled=, =removed= or =conflict= is not written, as those tags say how an
+  entry stands, and is sent back as it was.
+- An event with no =SUMMARY= has the heading =(no title)=, which is not sent.
 - =STATUS:CANCELLED= is the tag =cancelled=.
 - =DESCRIPTION= is an example block named =description=.
 
@@ -47,6 +78,11 @@ with an event for each time of an entry, is read into one entry, and sent back
 as one event at the next sync. Everything else the calendar keeps of an event
 (attendees, alarms, its own properties) is kept as it was. Times the entry
 still says as the calendar did are sent as the calendar wrote them.
+
+The sync remembers the time zone each entry was written in. When your computer's
+time zone changes, the entries stay as they are, and their times, those you
+change too, are read on the clock of the zone they were written in. An event
+written again, as it changed on the server, is in the new zone.
 
 Words from a calendar stay words. A title, a place and a UID each stay on one
 line, a description stays inside its block, and none can become a heading, a

@@ -47,6 +47,21 @@ universal time, or as it stands when it is a date or in ZONE already."
         (ical-local time)
         (zone-local-time zone (zone-universal-time own (ical-local time))))))
 
+(defun local-after (local days seconds zone)
+  "The local time on ZONE's clock DAYS days and SECONDS seconds after the
+local time LOCAL: the days as the clock counts them, the seconds as time
+passes, across a change of the clock too."
+  (let ((day-later (+ local (* 86400 days))))
+    (if (zerop seconds)
+        day-later
+        (zone-local-time zone (+ (zone-universal-time zone day-later) seconds)))))
+
+(defun period-end-local (local end zone local-of)
+  "The local time on ZONE's clock a period that starts at the local time
+LOCAL ends at: END, an ICAL-TIME read by LOCAL-OF, a function, or (DAYS .
+SECONDS), its length (LOCAL-AFTER)."
+  (if (consp end) (local-after local (car end) (cdr end) zone) (funcall local-of end)))
+
 (defun component-span (component zones floating)
   "COMPONENT's start, an ICAL-TIME, its zone, and how long it lasts as local
 seconds (whole days for a date): three values; NIL when it has no start."
@@ -61,7 +76,8 @@ seconds (whole days for a date): three values; NIL when it has no start."
                            (ical-property-time (ical-property-of component "DUE")))))
              (duration (let ((v (ical-value-of component "DURATION")))
                          (and v (multiple-value-bind (days seconds) (read-ical-duration v)
-                                  (and days (+ (* 86400 days) seconds))))))
+                                  (and days (- (local-after (ical-local start) days seconds zone)
+                                               (ical-local start)))))))
              (length (cond (end (if (ical-time-date-p start)
                                     (* 86400 (- (ical-time-day end) (ical-time-day start)))
                                     (- (local-in end zone zones floating) (ical-local start))))
@@ -69,6 +85,16 @@ seconds (whole days for a date): three values; NIL when it has no start."
                            ((ical-time-date-p start) 86400)
                            (t 0))))
         (values start zone (max 0 length))))))
+
+(defun changes-by-time (changes local-of)
+  "A table of CHANGES, components each changing one occurrence of an event, by
+the local time LOCAL-OF, a function, gives of the time each says it changes
+\(RECURRENCE-ID): of two changes of one occurrence the last, and none for one
+that names no time."
+  (let ((table (make-hash-table)))
+    (dolist (c changes table)
+      (let ((id (ical-property-time (ical-property-of c "RECURRENCE-ID"))))
+        (when id (setf (gethash (funcall local-of id) table) c))))))
 
 (defparameter *event-kinds* '("VEVENT" "VTODO")
   "The components of a calendar that are its events and tasks.")
@@ -153,11 +179,9 @@ once by the caller."
                                          (dolist (p (ical-properties-of master "EXDATE") table)
                                            (dolist (time (ical-property-times p))
                                              (setf (gethash (funcall local-of time) table) t)))))
-                             (changed (make-hash-table))
+                             (changed (changes-by-time changes local-of))
+                             (lengths (make-hash-table))
                              (instances '()))
-                        (dolist (c changes)
-                          (let ((id (ical-property-time (ical-property-of c "RECURRENCE-ID"))))
-                            (when id (setf (gethash (funcall local-of id) changed) c))))
                         (setf instances
                               (if rules
                                   (loop for r in rules
@@ -170,10 +194,15 @@ once by the caller."
                                                             :most most))
                                   (let ((u (funcall universal start-local)))
                                     (and (>= u window-from) (< u window-to) (list start-local)))))
-                        (dolist (p (ical-properties-of master "RDATE"))
-                          (dolist (time (ical-property-times p))
-                            (let* ((local (funcall local-of time)) (u (funcall universal local)))
-                              (when (and (>= u window-from) (< u window-to)) (push local instances)))))
+                        ;; an added date of a period lasts as long as that
+                        (loop for (time . end) in (added-periods master)
+                              for local = (funcall local-of time)
+                              for u = (funcall universal local)
+                              when (and (>= u window-from) (< u window-to))
+                                do (push local instances)
+                                   (when end
+                                     (setf (gethash local lengths)
+                                           (- (period-end-local local end start-zone local-of) local))))
                         ;; in order, each once, those left out taken out: by sorting and a table,
                         ;; never list against list
                         (setf instances (loop for (local . more) on (sort instances #'<)
@@ -188,7 +217,7 @@ once by the caller."
                                        (remhash local changed))
                                 (add master
                                      local
-                                     length
+                                     (gethash local lengths length)
                                      date
                                      start-zone
                                      (and (or rules (ical-property-of master "RDATE")) id)))))

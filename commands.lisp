@@ -184,6 +184,11 @@ one, else the keyring's; or a CALDAV-ERROR saying how to give it."
   (passes nil :documentation "What each calendar's sync did, one calendar-pass for each, as CALDAV-JOB does it.")
   (subscribed nil :documentation "How many events each subscription of CALDAV-JOB holds, each (NAME . COUNT).")
   (failed nil :documentation "What went wrong in CALDAV-JOB, in words, by account or subscription.")
+  (sources nil
+           :documentation "What each of the failures of CALDAV-JOB is about, (WORDS . SOURCE), SOURCE as in its ASKED.")
+  (asked nil
+         :documentation "What CALDAV-JOB asked for, whether it was answered or not: an account as (:ACCOUNT . NAME), a
+calendar or a subscription by its address.")
   (quiet nil
          :documentation "True when CALDAV-JOB was started on its own, so that it says nothing when nothing changed.")
   (idle nil
@@ -220,11 +225,20 @@ hand), as its words could hold the password of the account being synced."
       (let ((*secret-at-hand* t))
         (failure-words condition :said t))))
 
-(defmacro noting-failure ((job name) &body body)
-  "Run BODY; an error in it is noted among JOB's failures under NAME, in the words
-FAILURE-SAID gives, and the work goes on."
-  `(handler-case (progn ,@body)
-     (error (e) (push (format nil "~a: ~a" ,name (failure-said e)) (caldav-job-failed ,job)))))
+(defun note-failure (job source words)
+  "Note WORDS among the failures of JOB, a CALDAV-JOB, as about SOURCE, one of
+what it ASKED for."
+  (push words (caldav-job-failed job))
+  (push (cons words source) (caldav-job-sources job)))
+
+(defmacro noting-failure ((job name source) &body body)
+  "Run BODY, which asks for SOURCE (CALDAV-JOB-ASKED); an error in it is noted
+among JOB's failures under NAME, in the words FAILURE-SAID gives, and the work
+goes on."
+  `(progn
+     (push ,source (caldav-job-asked ,job))
+     (handler-case (progn ,@body)
+       (error (e) (note-failure ,job ,source (format nil "~a: ~a" ,name (failure-said e)))))))
 
 (defun chosen-calendars (account calendars)
   "Those of CALENDARS, ACCOUNT's, its :CALENDARS names (any case), or every
@@ -236,8 +250,14 @@ one when it names none."
 
 (defvar *idle-sync* nil
   "The calendars' buffer and its version as the last sync that had nothing to
-send, wrote nothing into it and failed nowhere left it, (BUFFER . VERSION),
-or NIL.")
+send, wrote nothing into it and failed nowhere left it, and the day number of
+that sync, (BUFFER VERSION DAY), or NIL. The first sync of a day reads the
+file all the same: times written out in it may be near their end
+\(TIMES-TO-RENEW-P).")
+
+(defun today-number ()
+  "The day number of today, on the system's clock."
+  (floor (zone-local-time (system-time-zone) (get-universal-time)) 86400))
 
 (defvar *quiet-calendars* (make-hash-table :test 'equal :synchronized t)
   "What each calendar agreed with its server at its last sync that ended whole,
@@ -257,7 +277,7 @@ and the file is read only when one did change."
                (let ((text (noted-calendars-text job))) (setf sections (calendar-sections text (file-entries text)))))
              sections))
       (dolist (account *caldav-accounts*)
-        (noting-failure (job (getf account :name))
+        (noting-failure (job (getf account :name) (cons :account (getf account :name)))
           (with-signed-in (account account)
             (dolist (calendar (chosen-calendars account (account-calendars account)))
               (job-check-stop)
@@ -271,14 +291,16 @@ and the file is read only when one did change."
                           (calendar-pass-missing pass) (cdr quiet)
                           (calendar-pass-whole pass) t)
                     (unwind-protect
-                         (noting-failure (job (format nil "~a, ~a" (getf account :name) (getf calendar :name)))
+                         (noting-failure (job (format nil "~a, ~a" (getf account :name) (getf calendar :name))
+                                              (getf calendar :url))
                            (sync-calendar account calendar (section-of (sections) (getf calendar :url)) :pass pass))
-                      (dolist (refusal (calendar-pass-failed pass)) (push refusal (caldav-job-failed job)))))))))))
+                      (dolist (refusal (calendar-pass-failed pass))
+                        (note-failure job (getf calendar :url) refusal))))))))))
     (dolist (subscription *caldav-subscriptions*)
       (job-check-stop)
       (when (or (not (caldav-job-quiet job)) (subscription-due-p subscription))
         (setf (gethash (getf subscription :url) *subscriptions-asked*) (get-universal-time))
-        (noting-failure (job (getf subscription :name))
+        (noting-failure (job (getf subscription :name) (getf subscription :url))
           (push (cons (getf subscription :name) (fetch-subscription subscription)) (caldav-job-subscribed job)))))
     (setf (caldav-job-passes job) (nreverse (caldav-job-passes job)))))
 
@@ -294,8 +316,26 @@ sync that failed is seen wherever you are looking."
     (notify title (format nil "~{~a~^; ~}" failures) :source "Calendars")))
 
 (defvar *told-last* nil
-  "What the last sync on its own said of what lasts from one sync to the
-next, (FAILURES . MISSING): said again only when it changes.")
+  "What the syncs on their own have said of what lasts from one sync to the
+next, (FAILURES . MISSING), each failure (WORDS . SOURCE): said again only when
+it changes. A failure stands until its source is asked again (FAILURES-NEW).")
+
+(defun failures-new (job)
+  "The failures of JOB, a sync on its own, in words, that were not told yet; what
+was told is noted (*TOLD-LAST*). One told of a source JOB did not ask for, as a
+subscription asked for once an hour, or a calendar whose account did not
+answer, stands as told."
+  (let* ((told (car *told-last*))
+         (failed (caldav-job-failed job))
+         (standing (remove-if (lambda (failure)
+                                (or (null (cdr failure)) (member (cdr failure) (caldav-job-asked job) :test #'equal)))
+                              told)))
+    (setf *told-last* (cons (append (loop for words in failed
+                                          collect (cons words (cdr (assoc words (caldav-job-sources job)
+                                                                          :test #'string=))))
+                                    standing)
+                            (cdr *told-last*)))
+    (remove-if (lambda (words) (assoc words told :test #'string=)) failed)))
 
 (defmethod job-take-in ((job caldav-job))
   "Write what the sync fetched into the calendars' file, keep what each calendar
@@ -335,7 +375,7 @@ the pass says, for the syncs on their own that follow (*QUIET-CALENDARS*)."
   (dolist (p passes)
     (when (calendar-pass-whole p)
       (setf (gethash (calendar-pass-url p) *quiet-calendars*)
-            (cons (calendar-pass-ctag p) (calendar-pass-missing p))))))
+            (cons (nth-value 2 (calendar-pass-state p)) (calendar-pass-missing p))))))
 
 (defun sync-said (job put)
   "Say what JOB, a sync, did, PUT what putting what it fetched into the
@@ -344,7 +384,7 @@ calendars' file gave (PUT-INTO-CALENDARS), and tell what failed."
     ;; nothing sent, written or failed: the next sync needs the file only for a calendar changed there
     (setf *idle-sync* (and (eq (job-status job) :done) (null put) (null (caldav-job-failed job))
                            (notany (lambda (p) (plusp (calendar-pass-sent p))) passes)
-                           (cons (job-buffer job) (first (calendars-file-job-before job)))))
+                           (list (job-buffer job) (first (calendars-file-job-before job)) (today-number))))
     (let* ((missing (loop for p in passes sum (calendar-pass-missing p)))
            (failed (reverse (caldav-job-failed job)))
            (quiet (caldav-job-quiet job))
@@ -352,10 +392,10 @@ calendars' file gave (PUT-INTO-CALENDARS), and tell what failed."
                            (or (plusp (calendar-pass-sent p)) (plusp (calendar-pass-fetched p)) (calendar-pass-gone p)))
                          passes))
            ;; a sync on its own says failures and entries deleted here once, not again while they last
-           (new (not (equal (cons failed missing) *told-last*)))
-           (new-failures (and failed (or (not quiet) new) failed)))
-      (when quiet (setf *told-last* (cons failed missing)))
-      (when (or (not quiet) worked (and new (or failed (plusp missing))))
+           (new-failures (if quiet (reverse (failures-new job)) failed))
+           (new-missing (and (plusp missing) (not (eql missing (cdr *told-last*))))))
+      (when quiet (setf (cdr *told-last*) missing))
+      (when (or (not quiet) worked new-failures new-missing)
         (message "Calendars synced: ~:d sent, ~:d fetched~:[~*~;, ~:d removed there~]~@[; ~{~a ~:d~^, ~}~]~
                   ~@[; ~a~]~@[; ~{~:d deleted here (~a)~}~]~@[; failed: ~{~a~^; ~}~]"
                 (loop for p in passes sum (calendar-pass-sent p))
@@ -374,10 +414,11 @@ calendars' file gave (PUT-INTO-CALENDARS), and tell what failed."
 each: what changed in an entry here is sent, what changed on the server is
 written into its entry, your own lines in it kept, and new events are added
 under their calendar. An event deleted on the server takes its entry with it,
-but one holding lines of yours stays, tagged removed, its times made inactive so
-that the agenda shows it no more; an entry deleted here is deleted on the server
-only when \\[caldav-deleted] is asked; an entry cancelled here (CANCELLED) has
-its event deleted there, and stays, tagged removed. When an event changed on
+but one holding lines of yours, headings under it or a change not sent stays,
+tagged removed, its times made inactive so that the agenda shows it no more; an
+entry deleted here is deleted on the server only when \\[caldav-deleted] is
+asked; an entry cancelled here (CANCELLED) has its event deleted there, and
+stays, tagged removed. When an event changed on
 both sides, the server's stands and your copy is kept beside it, tagged
 conflict. The subscriptions (*caldav-subscriptions*) are fetched too. In the
 background."
@@ -395,8 +436,7 @@ own (CALDAV-JOB), and return its job; NIL, starting none, while a sync runs."
     (let* ((buffer (calendars-buffer))
            (job (make-caldav-job buffer quiet)))
       (setf *sync-job* job
-            (caldav-job-idle job) (and *idle-sync* (eq (car *idle-sync*) buffer)
-                                       (eql (cdr *idle-sync*) (buffer-version buffer))))
+            (caldav-job-idle job) (equal *idle-sync* (list buffer (buffer-version buffer) (today-number))))
       (note-calendars-file job buffer)
       (start-job-thread job
                         (lambda (job)
@@ -497,9 +537,7 @@ calendar's web address (URL), as (DIRECTORY AGREED URL)."
   (destructuring-bind (directory agreed url) missing
     (declare (ignore url))
     (let* ((calendar (agreed-calendar directory agreed))
-           (event (and calendar
-                       (find-if (lambda (c) (member (ical-component-name c) '("VEVENT" "VTODO") :test #'string-equal))
-                                         (ical-components-of calendar)))))
+           (event (and calendar (first (calendar-events calendar)))))
       (or (and event (ical-value-of event "SUMMARY") (one-line (ical-text (ical-value-of event "SUMMARY"))))
           (agreed-uid agreed)))))
 
@@ -618,8 +656,7 @@ held together to the steps of WITH-STEPS-TOGETHER: JOB's work."
                   collect (let ((pass (make-calendar-pass url "" directory)))
                             (setf (calendar-pass-incoming pass)
                                   (list (list (agreed-uid agreed)
-                                              (event-entry members calendar :level 2 :others others)
-                                              nil)))
+                                              (event-entry members calendar :level 2 :others others))))
                             pass))))
   (prepare-calendars-change job (restore-change job)))
 
@@ -758,7 +795,10 @@ heading of its own, never synced. Read in the background."
   "Writing Org entries as a calendar file."
   (entries nil :documentation "The entries written, as ORG-AGENDA-FILE-ENTRIES gives them.")
   (path nil :documentation "Where the calendar file is written, a native path.")
-  (count 0 :documentation "How many of the entries said a time and were written."))
+  (count 0 :documentation "How many of the entries said a time and were written.")
+  (left-out nil
+            :documentation "The entries CALENDAR-EXPORT-JOB could not write though they say a time, each (TITLE . WHY),
+WHY in words."))
 
 (define-job-words calendar-export-job
   :doing "Writing a calendar file"
@@ -767,23 +807,45 @@ heading of its own, never synced. Read in the background."
   :left-words "nothing written")
 
 (defmethod job-take-in ((job calendar-export-job))
-  "Say how many entries were written, or that none had a time."
-  (if (zerop (calendar-export-job-count job))
-      (message "No entry with a time here to write as a calendar file")
-      (message "~:d entr~:@p written to ~a"
-               (calendar-export-job-count job) (abbreviated-path (calendar-export-job-path job)))))
+  "Say how many entries were written, or that none had a time, and which were
+left out and why."
+  (let ((count (calendar-export-job-count job)) (left-out (left-out-words (calendar-export-job-left-out job))))
+    (if (zerop count)
+        (message "~:[No entry with a time here to write as a calendar file~;Nothing written~]~@[; ~a~]"
+                 left-out left-out)
+        (message "~:d entr~:@p written to ~a~@[; ~a~]"
+                 count (abbreviated-path (calendar-export-job-path job)) left-out))))
+
+(defparameter *most-left-out-named* 5
+  "The most entries left out of a calendar file that are named; the others are counted.")
+
+(defun left-out-words (left-out)
+  "Words saying which entries were not written, LEFT-OUT, each (TITLE . WHY),
+the first *MOST-LEFT-OUT-NAMED* by name; NIL when there are none."
+  (when left-out
+    (let ((more (- (length left-out) *most-left-out-named*)))
+      (format nil "left out: ~{~a (~a)~^, ~}~@[ and ~:d more~]"
+              (loop for (title . why) in left-out repeat *most-left-out-named* append (list title why))
+              (and (plusp more) more)))))
 
 (defun export-entries-work (job)
   "Write JOB's entries that say a time as one calendar file at JOB's path,
 their rules held together to the steps of WITH-STEPS-TOGETHER: JOB's work.
-Nothing is written when none says a time."
+Nothing is written when none says a time; one that cannot be written is kept
+with why, and the others are written."
   (with-steps-together
     (let ((calendars (loop for e in (calendar-export-job-entries job)
-                           for c = (progn (job-check-stop) (ignore-errors (entry-calendar e)))
+                           for c = (progn (job-check-stop)
+                                          (handler-case (entry-calendar e)
+                                            (error (why)
+                                              (push (cons (agenda-entry-get e :title) (unread-words why))
+                                                    (calendar-export-job-left-out job))
+                                              nil)))
                            when (and c (some (lambda (x) (or (ical-property-of x "DTSTART")
                                                              (ical-property-of x "DUE")))
                                              (ical-components-of c)))
                              collect c)))
+      (setf (calendar-export-job-left-out job) (nreverse (calendar-export-job-left-out job)))
       (when calendars
         (let* ((zones (remove-duplicates (loop for c in calendars append (ical-components-of c "VTIMEZONE"))
                                          :key (lambda (z) (ical-value-of z "TZID")) :test #'equal))
@@ -813,7 +875,8 @@ POINT, an octet position, and those under it."
 (define-command caldav-export (:cursors :once)
   "Write the entry at point and those under it, or the entries selected, as
 a calendar file (.ics) other calendars read: their times, title, place,
-tags and description. The entries are read and written in the background."
+tags and description. An entry whose times no calendar can say is left out, and
+named with the reason. The entries are read and written in the background."
   (let ((buffer (current-buffer)))
     (with-text-read
      (buffer-text buffer) "Reading the entries"

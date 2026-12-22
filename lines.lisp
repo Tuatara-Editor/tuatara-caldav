@@ -58,6 +58,10 @@ and VALUES a list of strings."))
   (let ((property (ical-property-of component name)))
     (and property (ical-property-value property))))
 
+(defun component-cancelled-p (component)
+  "True when COMPONENT's STATUS says it is cancelled."
+  (string-equal (or (ical-value-of component "STATUS") "") "CANCELLED"))
+
 (defun ical-parameter-values-of (property name)
   "The values of PROPERTY's parameter NAME, such as time zone identifier (TZID),
 a list of strings; NIL when it has none."

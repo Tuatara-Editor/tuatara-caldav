@@ -33,13 +33,17 @@ A calendar file comes from elsewhere and is never trusted.
 - A sync fetches at most 2,000 events of one calendar, and the next sync
   fetches the rest. A first sync of a large calendar shows part of it until
   then.
+- What changed in a calendar is read from the server in at most 1,000 parts, for
+  a server that gives it in parts. Past that, every event is listed instead.
 - A =:password-command= is given two minutes, time to type a passphrase in
   gpg's window.
-- No more than 10,000 occurrences of one event are worked out at once.
-- The rules of one calendar file, or of one sync of a calendar, look at no
-  more than 4,000,000 days together (a rule of hours, minutes or seconds counts
-  its times), and no more than four rules of one event or time zone are read.
-  Past that, the file's rules give no more times.
+- No more than 10,000 occurrences of one event are worked out at once, and no
+  more than 500 times of an event are written out one by one (chapter 5).
+- One rule of recurrence looks at no more than 1,000,000 days, and the rules of
+  one calendar file, or of one sync of a calendar, at no more than 4,000,000
+  together (a rule of hours, minutes or seconds counts its times). No more than
+  four rules of one event or time zone are read. Past that, the rules give no
+  more times.
 
 An account's server written with its default port (=https://host:443/=) and
 without it (=https://host/=) is one server, so the hrefs it answers with are
@@ -54,17 +58,16 @@ the server for its calendars and says what it found, or why it could not.
 ** Messages
 
 After a failed sync the message names the account or calendar and says why, in
-curl's own words when the server could not be reached (=Could not connect to
-server=, =Could not resolve host=, =Operation timed out=).
+curl's own words when the server could not be reached.
 
 - =No password for ... in the keyring=: the keyring step of chapter 3 was not
   done for that user name, or was done for a different one than the init file
   says.
 - =refused the name and password=: the password in the keyring is not the
   server's. For EteSync it is the =manage get= one, not your EteSync one.
-- =not reached: Could not connect to server=: the server is not running
-  (=etesync-dav=, or =sudo systemctl status radicale=), or Tailscale is off on
-  this device (=tailscale status=).
+- =not reached:=, with curl's words after it: when they say that it could not
+  connect, the server is not running (=etesync-dav=, or =sudo systemctl status
+  radicale=), or Tailscale is off on this device (=tailscale status=).
 - =is not https, nor on this machine=: an =http://= address of another computer.
   Use its =https://...ts.net/= address (chapter 2, B, step 7).
 - =is not where the server of ... may send a request=: the server's answer
@@ -73,5 +76,18 @@ server=, =Could not resolve host=, =Operation timed out=).
 - =is no address of the form https://host/path=: the address names a user
   before its host (=https://you@host/=). Take the user out; it goes in =:user=.
   A server that sends a request on to such an address is not followed.
-- =says no calendars=: make a calendar first, in chapter 2 B step 4 or in
-  EteSync.
+- =N events not given by the server (503)=: the server failed on those events
+  alone, named none of them in its answer (=no answer for it=), or gave no tag
+  of them (=no tag of it=). The next sync asks for them again, and their
+  entries stay; a change you make to one meanwhile is sent as any other.
+- =the server's answer was cut short=, =lists only part of its events=: nothing
+  is taken for deleted from such an answer. The next sync asks again. A listing
+  that names no event while the calendar had some is asked again in another
+  way first.
+- =the event at ... could not be read=: what the server holds at that address is
+  no calendar file. It has no entry here until it is mended there.
+- =says no calendars for ...=: the address answered, but did not say where that
+  user's calendars are. It is another address than the server's own, or no
+  CalDAV server: check =:url= and =:user= (chapter 3).
+- =NAME: no calendars=, from ~C-c s l~: the account has none yet. Make one, in
+  chapter 2 B step 4 or in EteSync.

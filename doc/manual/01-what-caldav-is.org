@@ -84,7 +84,8 @@ is read into the agenda and never sent back. Each one is written as an Org file
 of its own in the cache, which the agenda reads among its files. A sync you ask
 for asks for every subscription, and a sync on its own asks once an hour at
 most. Its server is asked only whether it changed since, and the file is fetched
-and written again only when it did.
+and written again only when it did, or when it is 30 days old, as the times
+written in it are those around the day it was written.
 
 #+begin_src lisp
 (setf *caldav-subscriptions*

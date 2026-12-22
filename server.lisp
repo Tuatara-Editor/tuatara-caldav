@@ -309,27 +309,33 @@ blanks about it left out."
   "The responses of TEXT, a server's multistatus answer, each a plist: :HREF,
 :STATUS (the response's own, a number, or NIL), and :PROPS, an alist of each
 property found (its local name) and its element, those of a propstat whose
-status is not 2xx left out, and a response naming no address left out too;
-and the answer's root element as a second value."
+status is not 2xx left out, and :FAILED, the status of the first propstat left
+out, or NIL; a response naming no address is left out too. The answer's root
+element is a second value. An answer cut short is a CALDAV-ERROR, as what it
+does not name is not known to be gone."
   (let* ((tree (ignore-errors (xml-parse text)))
          (root (and tree (xml-root tree))))
     (unless (and root (equal (xml-local-name root) "multistatus"))
       (caldav-fail "the server's answer is no CalDAV multistatus"))
+    (unless (cl-ppcre:scan "</(?:[^\\s<>/:]+:)?multistatus\\s*>|<(?:[^\\s<>/:]+:)?multistatus(?:\\s[^<>]*)?/>" text)
+      (caldav-fail "the server's answer was cut short"))
     (values
      (loop for response in (xml-local-children root "response")
            for href = (first (xml-local-children response "href"))
            when href
-             collect (let ((status (first (xml-local-children response "status"))))
-                       (list :href (element-text href)
-                             :status (and status (status-number (xml-all-text status)))
-                             :props (loop for propstat in (xml-local-children response "propstat")
-                                          for code = (let ((s (first (xml-local-children propstat "status"))))
-                                                       (and s (status-number (xml-all-text s))))
-                                          when (ok-status-p code)
-                                            nconc (loop for prop in (xml-local-children propstat "prop")
-                                                        nconc (loop for child in (xml-children prop)
-                                                                    when (consp child)
-                                                                      collect (cons (xml-local-name child) child)))))))
+             collect (flet ((status-of (element)
+                              (let ((status (first (xml-local-children element "status"))))
+                                (and status (status-number (xml-all-text status))))))
+                       (let ((props '()) (failed nil))
+                         (dolist (propstat (xml-local-children response "propstat"))
+                           (let ((code (status-of propstat)))
+                             (if (ok-status-p code)
+                                 (dolist (prop (xml-local-children propstat "prop"))
+                                   (dolist (child (xml-children prop))
+                                     (when (consp child) (push (cons (xml-local-name child) child) props))))
+                                 (setf failed (or failed code)))))
+                         (list :href (element-text href) :status (status-of response)
+                               :props (nreverse props) :failed failed))))
      root)))
 
 (defun status-number (line)
@@ -432,7 +438,7 @@ ACCOUNT-CALENDARS gives them."
                              (and set (loop for c in (xml-find-all set "comp" :local t)
                                             collect (string-upcase (or (xml-attribute c "name") "")))))
           when (and type (xml-find-all type "calendar" :local t)
-                    (or (null components) (intersection components '("VEVENT" "VTODO") :test #'string=)))
+                    (or (null components) (intersection components *event-kinds* :test #'string=)))
             collect (let* ((url (url-joined at (getf response :href)))
                            (path (string-right-trim "/" (url-path url))))
                       (list :url url
@@ -449,16 +455,71 @@ ACCOUNT-CALENDARS gives them."
 for Comments (RFC) 6578."
   (format nil "<?xml version=\"1.0\" encoding=\"utf-8\"?>
 <d:sync-collection xmlns:d=\"DAV:\"><d:sync-token>~@[~a~]</d:sync-token><d:sync-level>1</d:sync-level>
-<d:prop><d:getetag/></d:prop></d:sync-collection>"
+<d:prop><d:getetag/><d:resourcetype/></d:prop></d:sync-collection>"
           (and token (xml-escape token))))
+
+(defun gone-status-p (status)
+  "True when STATUS says that what was asked for is not there (any more)."
+  (member status '(404 410)))
+
+(defun address-key (url)
+  "The path of web address (URL) to compare addresses by: an answer may write one
+another way than it was asked for (%40 for @)."
+  (string-right-trim "/" (percent-decoded (or (url-path url) url))))
+
+(defun event-tags (calendar responses)
+  "What RESPONSES, a multistatus answer's, say of the events of CALENDAR, a
+plist of ACCOUNT-CALENDARS: each (ADDRESS . ETAG) of an address and its entity
+tag (ETAG), :GONE for one that is not there, or NIL when the server names the
+event but could not give its tag: it is there all the same. The calendar itself
+and directories in it are left out."
+  (loop with own = (address-key (getf calendar :url))
+        for response in responses
+        for url = (url-joined (getf calendar :url) (getf response :href))
+        for type = (prop response "resourcetype")
+        unless (or (string= (address-key url) own)
+                   (and type (xml-find-all type "collection" :local t)))
+          collect (cons url (if (gone-status-p (getf response :status)) :gone (prop-text response "getetag")))))
+
+(defun truncated-p (responses)
+  "True when RESPONSES, a multistatus answer's, say the server gave only part
+of what was asked: one has the status 507 (Insufficient Storage)."
+  (find 507 responses :key (lambda (response) (getf response :status))))
 
 (defun calendar-changes (account calendar token)
   "What changed in CALENDAR (a plist of ACCOUNT-CALENDARS) since TOKEN, a sync
 token, NIL for everything: three values, the events there now or changed, each
-\(ADDRESS . ETAG) of an address and its entity tag (ETAG), the addresses of
-events gone, and the new token. NIL for the first two and :NONE for the token
-when the server keeps no tokens or refuses this one; NIL for the token when the
-server gives an empty one."
+\(ADDRESS . ETAG) of an address and its entity tag (ETAG), or NIL for a tag the
+server could not give (EVENT-TAGS); the addresses of events gone; and the new
+token. A server may answer with part of it and a token to go on from (Request
+for Comments (RFC) 6578, section 3.6): the rest is asked for until it is whole.
+NIL for the first two and :NONE for the token when the server keeps no tokens,
+refuses one, or gives a part that names no event not named before, as it might
+do so for ever; NIL for the token when the server gives an empty one."
+  ;; what each address is last said to be, an ETAG or :GONE, and the addresses, the last said first
+  (let ((said (make-hash-table :test 'equal)) (urls '()))
+    (loop
+      (multiple-value-bind (tags new-token truncated) (calendar-changes-part account calendar token)
+        (let ((before (hash-table-count said)))
+          (loop for (url . now) in tags
+                do (unless (nth-value 1 (gethash url said)) (push url urls))
+                   (setf (gethash url said) now))
+          (when (or (eq new-token :none)
+                    (and truncated (or (null new-token) (= before (hash-table-count said)))))
+            (return (values '() '() :none)))
+          (unless truncated
+            (return (loop for url in (reverse urls)
+                          for now = (gethash url said)
+                          if (eq now :gone) collect url into all-gone
+                            else collect (cons url now) into all-changed
+                          finally (return (values all-changed all-gone new-token))))))
+        (job-check-stop)
+        (setf token new-token)))))
+
+(defun calendar-changes-part (account calendar token)
+  "One answer to what changed in CALENDAR since TOKEN: what it says of each
+event (EVENT-TAGS), the new token as CALENDAR-CHANGES gives it, and true as a
+third value when the server says it is only part."
   (multiple-value-bind (status headers answer)
       (request account "REPORT" (getf calendar :url)
                :headers '(("Depth" . "1") ("Content-Type" . "application/xml; charset=utf-8"))
@@ -466,32 +527,25 @@ server gives an empty one."
     (declare (ignore headers))
     (if (eql status 207)
         (multiple-value-bind (responses root) (multistatus-responses answer)
-         (let ((new-token (let* ((element (first (xml-local-children root "sync-token")))
-                                 (text (and element
-                                            (string-trim '(#\Space #\Tab #\Newline #\Return) (element-text element)))))
-                            (cond ((null element) :none)
-                                  ((plusp (length text)) text))))
-               (changed '()) (gone '()))
-          (dolist (response responses)
-            (let ((url (url-joined (getf calendar :url) (getf response :href))))
-              (cond ((eql (getf response :status) 404) (push url gone))
-                    ((prop-text response "getetag") (push (cons url (prop-text response "getetag")) changed)))))
-          (values (nreverse changed) (nreverse gone) new-token)))
-        (values nil nil :none))))
+          (let ((element (first (xml-local-children root "sync-token"))))
+            (values (event-tags calendar responses)
+                    (if element (unless-blank (element-text element)) :none)
+                    (truncated-p responses))))
+        (values '() :none nil))))
 
 (defun calendar-etags (account calendar)
   "Every event of CALENDAR now, each (ADDRESS . ETAG) of an address and its
-entity tag (ETAG), by a property find (PROPFIND): for a server that keeps no
-sync tokens."
-  (loop for response in (propfind account (getf calendar :url)
-                                  "<?xml version=\"1.0\" encoding=\"utf-8\"?>
-<d:propfind xmlns:d=\"DAV:\"><d:prop><d:getetag/><d:resourcetype/></d:prop></d:propfind>" 1)
-        for url = (url-joined (getf calendar :url) (getf response :href))
-        for etag = (prop-text response "getetag")
-        when (and etag
-                  (not (string= (string-right-trim "/" (url-path url))
-                                (string-right-trim "/" (url-path (getf calendar :url))))))
-          collect (cons url etag)))
+entity tag (ETAG), or NIL for a tag the server could not give (EVENT-TAGS), by a
+property find (PROPFIND): for a server that keeps no sync tokens. A
+CALDAV-ERROR when the server gives only part of them, as the others would be
+taken for deleted."
+  (let ((responses (propfind account (getf calendar :url)
+                             "<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<d:propfind xmlns:d=\"DAV:\"><d:prop><d:getetag/><d:resourcetype/></d:prop></d:propfind>" 1)))
+    ;; the calendar itself is among them, so that an answer naming nothing is no whole one
+    (when (or (null responses) (truncated-p responses))
+      (caldav-fail "~a lists only part of its events" (getf calendar :url)))
+    (remove :gone (event-tags calendar responses) :key #'cdr)))
 
 (defun multiget-body (urls)
   "The request for the calendar data of the events at URLS."
@@ -503,23 +557,34 @@ sync tokens."
 (defun fetch-events (account calendar urls)
   "The events at URLS in CALENDAR, each (ADDRESS ETAG TEXT) of an address, its
 entity tag (ETAG) and TEXT, the calendar file as the server keeps it: fetched
-*MULTIGET-SIZE* at a time, or one by one from a server that will not."
-  (loop for rest on urls by (lambda (l) (nthcdr *multiget-size* l))
-        nconc (let ((batch (subseq rest 0 (min *multiget-size* (length rest)))))
-                (multiple-value-bind (status headers answer)
-                    (request account "REPORT" (getf calendar :url)
-                             :headers '(("Depth" . "1") ("Content-Type" . "application/xml; charset=utf-8"))
-                             :body (multiget-body batch))
-                  (declare (ignore headers))
-                  (if (eql status 207)
-                      (loop for response in (multistatus-responses answer)
-                            for data = (prop-text response "calendar-data")
-                            when data collect (list (url-joined (getf calendar :url) (getf response :href))
-                                                    (prop-text response "getetag") data))
-                      (loop for url in batch
-                            nconc (multiple-value-bind (status headers answer) (request account "GET" url)
-                                    (and (ok-status-p status)
-                                         (list (list url (cdr (assoc "etag" headers :test #'string=)) answer))))))))))
+*MULTIGET-SIZE* at a time, or one by one from a server that will not. Those of
+URLS it neither gave nor said are gone are a second value, each (ADDRESS .
+STATUS), STATUS the server's for it, or NIL when it gave none or a good one."
+  (let ((events '()) (refused '()))
+    (flet ((given (url etag text status)
+             (cond (text (push (list url etag text) events))
+                   ((not (gone-status-p status)) (push (cons url (if (ok-status-p status) nil status)) refused)))))
+      (loop for rest on urls by (lambda (l) (nthcdr *multiget-size* l))
+            for batch = (subseq rest 0 (min *multiget-size* (length rest)))
+            do (multiple-value-bind (status headers answer)
+                   (request account "REPORT" (getf calendar :url)
+                            :headers '(("Depth" . "1") ("Content-Type" . "application/xml; charset=utf-8"))
+                            :body (multiget-body batch))
+                 (declare (ignore headers))
+                 (if (eql status 207)
+                     (let ((answered (make-hash-table :test 'equal)))
+                       (dolist (response (multistatus-responses answer))
+                         (setf (gethash (address-key (url-joined (getf calendar :url) (getf response :href))) answered)
+                               response))
+                       (dolist (url batch)
+                         (let ((response (gethash (address-key url) answered)))
+                           (given url (prop-text response "getetag") (prop-text response "calendar-data")
+                                  (or (getf response :status) (getf response :failed))))))
+                     (dolist (url batch)
+                       (multiple-value-bind (status headers answer) (request account "GET" url)
+                         (given url (cdr (assoc "etag" headers :test #'string=)) (and (ok-status-p status) answer)
+                                status)))))))
+    (values (nreverse events) (nreverse refused))))
 
 ;;; Sending
 

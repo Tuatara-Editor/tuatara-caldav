@@ -94,6 +94,29 @@ with Z when in Coordinated Universal Time (UTC)."
             (format nil "~4,'0d~2,'0d~2,'0dT~2,'0d~2,'0d~2,'0d~:[~;Z~]" year month day hour minute second
                     (eq (ical-time-zone time) :utc)))))))
 
+(defun ical-property-periods (property)
+  "The periods PROPERTY's value gives, an added date (RDATE) of periods
+\(VALUE=PERIOD) or times: each (START . END), START an ICAL-TIME, its time
+zone identifier (TZID) its zone, and END the ICAL-TIME the period ends at, or
+\(DAYS . SECONDS) for one given by its length (READ-ICAL-DURATION), or NIL for
+a time alone. Values that are no time are left out."
+  (let ((zone (ical-parameter-of property "TZID")))
+    (loop for part in (uiop:split-string (ical-property-value property) :separator ",")
+          for slash = (position #\/ part)
+          for time = (read-ical-time (subseq part 0 slash) zone)
+          for rest = (and slash (subseq part (1+ slash)))
+          when time
+            collect (cons time
+                          (and rest
+                               (or (read-ical-time rest zone)
+                                   (multiple-value-bind (days seconds) (read-ical-duration rest)
+                                     (and days (cons days seconds)))))))))
+
+(defun added-periods (component)
+  "The times COMPONENT's added dates (RDATE) give, in the order written, as
+ICAL-PROPERTY-PERIODS gives them."
+  (loop for p in (ical-properties-of component "RDATE") nconc (ical-property-periods p)))
+
 (defun ical-property-times (property)
   "The times PROPERTY's value gives (start (DTSTART), or the list of excluded
 dates (EXDATE) or added dates (RDATE)), as ICAL-TIME structures, its time zone

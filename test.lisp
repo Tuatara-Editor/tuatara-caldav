@@ -506,7 +506,7 @@ end, a note, a checkbox, timestamps and a clock.")
                                <%%(and (diary-block 11 4 2026 12 2 2026) (diary-cyclic 14 11 4 2026))>~%~
                                ** Choir~%:PROPERTIES:~%:UID: choir@example.org~%:END:~%~
                                <%%(or (diary-cyclic 14 11 3 2026) (diary-cyclic 14 11 5 2026)) 19:00>~%~
-                               ** Payday~%:PROPERTIES:~%:UID: pay@example.org~%:RRULE: FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1~%:END:~%~
+                               ** Payday~%:PROPERTIES:~%:UID: pay@example.org~%:RRULE: FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1~%:WRITTEN-UNTIL: [2027-01-05 Tue]~%:END:~%~
                                <2026-10-30 Fri>~%<2026-11-30 Mon>~%<2026-12-31 Thu>~%")
           text)
       ;; as the agenda reads them: the times cancelled and moved, and each rule the days the calendar says
@@ -775,6 +775,7 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
                                         (cs-ok "/kiwi/home/"
                                                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Home &amp; garden</d:displayname><c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set>")))
                        (t (apply #'cs-multistatus
+                                 (cs-ok path "<d:resourcetype><d:collection/></d:resourcetype>")
                                  (loop for p being the hash-keys of (cs-server-events server) using (hash-value v)
                                                         collect (cs-ok p
                                                                        (format nil "<d:getetag>~a</d:getetag>" (car v)))))))))
@@ -845,6 +846,11 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
        (if cache (sb-posix:setenv "XDG_CACHE_HOME" cache 1) (sb-posix:unsetenv "XDG_CACHE_HOME"))
        (uiop:delete-directory-tree home :validate t :if-does-not-exist :ignore))))
 
+(defun cs-taken-in (text passes)
+  "TEXT, the calendars' file, with what PASSES fetched written in, then what each calendar agrees with its server
+kept, as a sync takes in its work."
+  (prog1 (caldav::merged-text text passes) (mapc #'caldav::keep-calendar-state passes)))
+
 (defun cs-sync (server text)
   "TEXT, the calendars' file, synced with SERVER, as the command syncs it: its new text."
   (let* ((caldav::*transport* (cs-transport server))
@@ -853,8 +859,7 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
          (passes (loop for c in (caldav::account-calendars account)
                        collect (caldav::sync-calendar account c (caldav::section-of sections (getf c :url))
                                                              :zone (cs-zone) :now (cs-now)))))
-    (mapc #'caldav::keep-calendar-state passes)
-    (caldav::merged-text text passes)))
+    (cs-taken-in text passes)))
 
 (defun cs-puts (server)
   "How many events SERVER was sent, and forget them."
@@ -940,7 +945,7 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
     (caldav::request open "GET" "https://other.example.net/a.ics")
     (caldav::request here "GET" "http://127.0.0.1:37358/a.ics")
     (is = 3 (length asked)))
-  ;; an href of a sync answer to this machine is not fetched
+  ;; an address on this machine in the list of events is not fetched
   (let* ((asked '())
          (caldav::*transport*
            (lambda (method url &key body &allow-other-keys)
@@ -952,7 +957,7 @@ user kiwi with the password p\"w: one calendar, /kiwi/home/."
                          (cs-multistatus (cs-ok "http://127.0.0.1:8080/admin/x" "<d:getetag>\"1\"</d:getetag>"))))))
          (account '(:name "Open" :url "https://cal.example.org/"))
          (calendar '(:url "https://cal.example.org/home/")))
-    (let ((changed (caldav::calendar-changes account calendar nil)))
+    (let ((changed (caldav::calendar-etags account calendar)))
       (fail (caldav::fetch-events account calendar (mapcar #'car changed)) 'caldav::caldav-error))
     (false (find "http://127.0.0.1:8080/admin/x" asked :key #'second :test #'string=))))
 
@@ -2238,8 +2243,7 @@ never gives a time (the 30th of February), their UIDs numbered from FIRST."
                                                                       (caldav::section-of sections (getf c :url))
                                                                       :zone (cs-zone) :now (cs-now) :pass pass))
                                               pass))))
-                 (mapc #'caldav::keep-calendar-state passes)
-                 (setf text (caldav::merged-text text passes))))
+                 (setf text (cs-taken-in text passes))))
              (walks ()
                (loop for v being the hash-values of (cs-server-events server)
                      count (search "SUMMARY:Walk" (cdr v)))))
@@ -2458,6 +2462,11 @@ says and the days its rule gives, from START for DAYS days, two lists."
              (true (find-if (lambda (f) (search "Bad could not be read" f)) (caldav::calendar-pass-failed pass))))
         (sb-int:unencapsulate 'caldav::entry-components 'cs-bad)))))
 
+(defun cs-forget-subscription (subscription)
+  "Remove the files of SUBSCRIPTION from the tests' cache."
+  (dolist (ending '("org" "answer"))
+    (ignore-errors (tuatara:remove-file (caldav::subscription-file subscription ending)))))
+
 (define-test (caldav subscription-asked-whether-changed)
   ;; a subscription is asked whether it changed since its copy: unchanged, nothing is fetched or written; its
   ;; text the same, nothing is written; a sync on its own asks for it once an hour
@@ -2475,8 +2484,7 @@ says and the days its rule gives, from START for DAYS days, two lists."
                                       (values 200 (and etag (list (cons "etag" etag))) feed))))
            (written 0))
       ;; the cache is the tests' own, kept from one run to the next
-      (dolist (path (mapcar (lambda (ending) (caldav::subscription-file subscription ending)) '("org" "answer")))
-        (ignore-errors (tuatara:remove-file path)))
+      (cs-forget-subscription subscription)
       (sb-int:encapsulate 'tuatara:replace-file 'cs-written
                           (lambda (function path &rest arguments)
                             (when (search "subscriptions" (princ-to-string path)) (incf written))
@@ -2495,8 +2503,7 @@ says and the days its rule gives, from START for DAYS days, two lists."
              (is = 1 (caldav::fetch-subscription subscription :zone (cs-zone) :now (cs-now)))
              (is = 3 written))
         (sb-int:unencapsulate 'tuatara:replace-file 'cs-written)
-        (dolist (path (mapcar (lambda (ending) (caldav::subscription-file subscription ending)) '("org" "answer")))
-          (ignore-errors (tuatara:remove-file path))))
+        (cs-forget-subscription subscription))
       (let ((caldav::*subscriptions-asked* (make-hash-table :test 'equal)))
         (true (caldav::subscription-due-p subscription 1000000))
         (setf (gethash (getf subscription :url) caldav::*subscriptions-asked*) 1000000)
@@ -2537,8 +2544,7 @@ says and the days its rule gives, from START for DAYS days, two lists."
                 (calendar (first (caldav::account-calendars account))))
             (setf pass (caldav::sync-calendar account calendar (caldav::section-of sections url)
                                               :zone (cs-zone) :now (cs-now)))
-            (caldav::keep-calendar-state pass)
-            (setf text (caldav::merged-text text (list pass)))))
+            (setf text (cs-taken-in text (list pass)))))
         ;; as the sync's taking in notes a calendar whose pass ended whole
         (true (caldav::calendar-pass-whole pass))
         (setf (gethash url caldav::*quiet-calendars*)
@@ -2754,7 +2760,7 @@ says and the days its rule gives, from START for DAYS days, two lists."
   ;; a calendar named as a heading there already gets its account's name after it; a name not taken is kept
   (flet ((pass (url name account)
            (let ((pass (caldav::make-calendar-pass url name "/nonexistent/" account)))
-             (setf (caldav::calendar-pass-incoming pass) (list (list "u" (format nil "** Walk~%") nil)))
+             (setf (caldav::calendar-pass-incoming pass) (list (list "u" (format nil "** Walk~%"))))
              pass)))
     (let ((text (caldav::merged-text (format nil "* Personal~%:PROPERTIES:~%:CALENDAR: https://a.example/p/~%:END:~%")
                                      (list (pass "https://b.example/p/" "Personal" "Work")
@@ -2766,3 +2772,1841 @@ says and the days its rule gives, from START for DAYS days, two lists."
                                               (pass "https://b.example/p/" "Personal" "Work")))))
       (is = 1 (cl-ppcre:count-matches "\\* Personal \\(" text))
       (true (search (format nil "* Personal~%") text) "~a" text))))
+
+(define-test (caldav checkbox-under-a-calendar-is-no-event)
+  ;; a list item with a checkbox and a date under a calendar's heading, or in an event's entry: never sent
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: https://cal.example.org/kiwi/home/~%:END:~%~
+                              - [ ] pack the bag <2026-11-09 Mon>~%** Trip~%<2026-11-10 Tue>~%~
+                              - [ ] book the ferry <2026-11-08 Sun>~%")))
+      (dotimes (i 3) (setf text (cs-sync server text)))
+      (is = 1 (hash-table-count (cs-server-events server)))
+      (is = 1 (cs-count-lines "^:PROPERTIES:\\n:UID:" text) "~a" text)
+      (true (search (format nil ":END:~%- [ ] pack the bag <2026-11-09 Mon>~%** Trip") text) "~a" text))))
+
+(define-test (caldav copied-entry-of-one-uid)
+  ;; an entry copied with its UID: the first is the event's, the copy is left alone and said
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/one.ics"
+                     (cs-event-text "UID:one@example.org" "SUMMARY:One" "DTSTART;VALUE=DATE:20261109"))
+      (dotimes (i 2) (setf text (cs-sync server text)))
+      (let ((copied (concatenate 'string text (cl-ppcre:regex-replace "One" (subseq text (search "** " text)) "Two"))))
+        (cs-puts server)
+        (dotimes (i 2) (is string= copied (cs-sync server copied)))
+        (is = 0 (cs-puts server))
+        (true (search "SUMMARY:One" (cdr (gethash "/kiwi/home/one.ics" (cs-server-events server)))))
+        (true (find-if (lambda (f) (search "Two is not synced, as it has the UID of the entry One" f))
+                       (caldav::calendar-pass-failed (cs-pass server copied))))
+        ;; a copy set aside (tagged removed) above the entry does not keep the entry from being synced
+        (let* ((at (search "** " text))
+               (aside (concatenate 'string (subseq text 0 at)
+                                   (cl-ppcre:regex-replace "One" (subseq text at) "Old :removed:")
+                                   (cl-ppcre:regex-replace "One" (subseq text at) "One, later"))))
+          (cs-sync server aside)
+          (is = 1 (cs-puts server))
+          (true (search "SUMMARY:One\\, later"
+                        (cdr (gethash "/kiwi/home/one.ics" (cs-server-events server))))))))))
+
+(defun cs-in-parts (server most)
+  "A transport answering as SERVER does (CS-TRANSPORT), but giving at most MOST of what changed in one answer,
+with a 507 for the calendar and a token to go on from while more is left, and a tag of the calendar that never
+changes."
+  (let ((inner (cs-transport server)))
+    (lambda (method url &rest rest &key body &allow-other-keys)
+      (multiple-value-bind (status headers answer) (apply inner method url rest)
+        (values status headers
+                (cond ((and (string= method "REPORT") (search "sync-collection" body))
+                       (let* ((since (let ((m (nth-value 1 (cl-ppcre:scan-to-strings "token/(\\d+)<" body))))
+                                       (if m (parse-integer (aref m 0)) 0)))
+                              (changes (remove-if (lambda (c) (<= (first c) since))
+                                                  (reverse (cs-server-changes server))))
+                              (given (subseq changes 0 (min most (length changes))))
+                              (token (if given (first (car (last given))) since)))
+                         (cl-ppcre:regex-replace
+                          "</d:multistatus>"
+                          (apply #'cs-multistatus
+                                 (append (loop for (nil p) in given
+                                               for v = (gethash p (cs-server-events server))
+                                               collect (if v
+                                                           (cs-ok p (format nil "<d:getetag>~a</d:getetag>" (car v)))
+                                                           (format nil "<d:href>~a</d:href>~
+                                                                        <d:status>HTTP/1.1 404 Not Found</d:status>"
+                                                                   p)))
+                                         (and (< (length given) (length changes))
+                                              (list "<d:href>/kiwi/home/</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status>"))))
+                          (format nil "<d:sync-token>token/~d</d:sync-token></d:multistatus>" token))))
+                      ((and (string= method "PROPFIND") (search "resourcetype/><d:displayname" body))
+                       (cl-ppcre:regex-replace "</d:displayname>" answer
+                                               "</d:displayname><cs:getctag xmlns:cs=\"http://calendarserver.org/ns/\">same</cs:getctag>"))
+                      (t answer)))))))
+
+(defun cs-sync-through (transport text)
+  "TEXT, the calendars' file, synced through TRANSPORT, as the command syncs it: its new text and the pass."
+  (let* ((caldav::*transport* transport)
+         (account '(:name "Home" :url "https://cal.example.org/" :user "kiwi" :password "p\"w"))
+         (calendar (first (caldav::account-calendars account)))
+         (section (caldav::section-of (caldav::calendar-sections text (caldav::file-entries text))
+                                      (getf calendar :url)))
+         (pass (caldav::sync-calendar account calendar section :zone (cs-zone) :now (cs-now))))
+    (values (cs-taken-in text (list pass)) pass)))
+
+(define-test (caldav changes-given-in-parts)
+  ;; a server that gives what changed in parts (a 507 for the calendar) is asked until it has given all of it
+  (with-cs-state ()
+    (let ((server (make-cs-server)))
+      (dotimes (i 5)
+        (cs-server-put server (format nil "/kiwi/home/~d.ics" i)
+                       (cs-event-text (format nil "UID:~d@example.org" i) (format nil "SUMMARY:Event ~d" i)
+                                      "DTSTART;VALUE=DATE:20261109")))
+      (let ((text (cs-sync-through (cs-in-parts server 2) "")))
+        (is = 5 (cs-count-lines "^\\*\\* Event" text) "~a" text)
+        (is string= text (cs-sync-through (cs-in-parts server 2) text)))))
+  ;; a server giving parts with no token to go on from: every event is listed instead
+  (with-cs-state ()
+    (let* ((server (make-cs-server)) (inner (cs-in-parts server 0)))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109"))
+      (true (search "** Walk" (cs-sync-through inner ""))))))
+
+(define-test (caldav events-the-server-would-not-give)
+  ;; an event the server fails to give is said, and asked for again at the next sync
+  (with-cs-state ()
+    (let* ((server (make-cs-server)) (failing t) (inner (cs-transport server))
+           (transport (lambda (method url &rest rest &key body &allow-other-keys)
+                        (if (and failing (string= method "REPORT") (search "multiget" body))
+                            (values 207 '() (cs-multistatus "<d:href>/kiwi/home/walk.ics</d:href><d:status>HTTP/1.1 503 Service Unavailable</d:status>"))
+                            (apply inner method url rest)))))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109"))
+      (multiple-value-bind (text pass) (cs-sync-through transport "")
+        (is equal '("Home & garden: 1 event not given by the server (503)") (caldav::calendar-pass-failed pass))
+        (setf failing nil)
+        (true (search "** Walk" (cs-sync-through transport text)))))))
+
+(defun cs-altered (transport alter)
+  "TRANSPORT with its answers changed by ALTER, a function of the request's kind (:CHANGES, :LIST, :GET or NIL)
+and the answer's text, giving the text to answer with."
+  (lambda (method url &rest rest &key body &allow-other-keys)
+    (multiple-value-bind (status headers answer) (apply transport method url rest)
+      (values status headers
+              (funcall alter (cond ((null body) nil)
+                                   ((search "sync-collection" body) :changes)
+                                   ((search "multiget" body) :get)
+                                   ((search "<d:getetag/><d:resourcetype/></d:prop></d:propfind>" body) :list))
+                       answer)))))
+
+(defun cs-two-events ()
+  "A server holding two events, Walk and Swim, at walk.ics and swim.ics."
+  (let ((server (make-cs-server)))
+    (dolist (name '("walk" "swim") server)
+      (cs-server-put server (format nil "/kiwi/home/~a.ics" name)
+                     (cs-event-text (format nil "UID:~a@example.org" name)
+                                    (format nil "SUMMARY:~a" (string-capitalize name)) "DTSTART;VALUE=DATE:20261109")))))
+
+(define-test (caldav event-missing-from-an-answer)
+  ;; an event asked for and not answered, or failing inside its propstat, or given with no text: said, and
+  ;; asked for again
+  (loop for (answer words) in '(("" "no answer for it")
+                                ("<d:response><d:href>/kiwi/home/walk.ics</d:href><d:propstat><d:prop><c:calendar-data/></d:prop><d:status>HTTP/1.1 503 Service Unavailable</d:status></d:propstat></d:response>"
+                                 "503")
+                                ("<d:response><d:href>/kiwi/home/walk.ics</d:href><d:propstat><d:prop><d:getetag>1</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                                 "no answer for it"))
+        do (with-cs-state ()
+             (let* ((server (cs-two-events)) (inner (cs-transport server))
+                    (failing (cs-altered inner (lambda (kind text)
+                                                 (if (eq kind :get)
+                                                     (cl-ppcre:regex-replace
+                                                      "(?s)<d:response><d:href>/kiwi/home/walk.*?</d:response>" text answer)
+                                                     text)))))
+               (multiple-value-bind (text pass) (cs-sync-through failing "")
+                 (true (search "** Swim" text))
+                 (is equal (list (format nil "Home & garden: 1 event not given by the server (~a)" words))
+                     (caldav::calendar-pass-failed pass))
+                 (true (search "** Walk" (cs-sync-through inner text)) "~a" answer)))))
+  ;; an address written another way in the answer is the same event
+  (with-cs-state ()
+    (multiple-value-bind (text pass)
+        (cs-sync-through (cs-altered (cs-transport (cs-two-events))
+                                     (lambda (kind text)
+                                       (if (eq kind :get) (cl-ppcre:regex-replace "home/walk" text "home/w%61lk") text)))
+                         "")
+      (true (search "** Walk" text))
+      (is equal '() (caldav::calendar-pass-failed pass)))))
+
+(define-test (caldav event-there-though-its-tag-is-not)
+  ;; every event listed, one whose tag the server cannot give: still there, its entry kept
+  (dolist (empty-tokens '(t nil))
+    (with-cs-state ()
+      (let* ((server (cs-two-events)) (inner (cs-transport server)) (failing nil)
+             (transport (cs-altered
+                         (lambda (method url &rest rest &key body &allow-other-keys)
+                           ;; a server that keeps no tokens refuses to say what changed
+                           (if (and (not empty-tokens) body (search "sync-collection" body))
+                               (values 403 '() "")
+                               (apply inner method url rest)))
+                         (lambda (kind text)
+                           (if (and failing (member kind '(:changes :list)))
+                               (cl-ppcre:regex-replace
+                                "(home/walk.ics</d:href>.*?HTTP/1.1) 200 OK" text "\\1 500 Internal Server Error")
+                               text))))
+             (text ""))
+        (setf (cs-server-empty-tokens server) empty-tokens)
+        (dotimes (i 2) (setf text (cs-sync-through transport text)))
+        (true (search "** Walk" text))
+        (setf failing t)
+        ;; edited here meanwhile: sent, no copy made
+        (setf text (cs-sync-through transport (cl-ppcre:regex-replace "\\*\\* Walk" text "** Walk far")))
+        (is string= text (cs-sync-through transport text))
+        (false (search ":conflict:" text))
+        (true (search "SUMMARY:Walk far" (cdr (gethash "/kiwi/home/walk.ics" (cs-server-events server)))))
+        (multiple-value-bind (again pass) (cs-sync-through transport text)
+          (is string= text again)
+          (is equal '("Home & garden: 1 event not given by the server (no tag of it)")
+              (caldav::calendar-pass-failed pass)))))))
+
+(define-test (caldav listing-that-names-nothing)
+  ;; asked without a token, a server that names no event while some are agreed is asked again by a listing that
+  ;; names the calendar too: the entries stay, and when that names nothing either the sync fails
+  (with-cs-state ()
+    (let* ((server (cs-two-events)) (text "") (empty nil) (listing t)
+           (transport (cs-altered (cs-transport server)
+                                  (lambda (kind text)
+                                    (if (or (and empty (eq kind :changes)) (and (not listing) (eq kind :list)))
+                                        (cl-ppcre:regex-replace-all "(?s)<d:response>.*?</d:response>" text "")
+                                        text)))))
+      (setf (cs-server-empty-tokens server) t)
+      (dotimes (i 2) (setf text (cs-sync-through transport text)))
+      (is = 2 (cs-count-lines "^:UID: " text))
+      (setf empty t)
+      (is string= text (cs-sync-through transport text))
+      (setf listing nil)
+      (true (search "lists only part" (handler-case (progn (cs-sync-through transport text) "")
+                                        (caldav::caldav-error (e) (princ-to-string e)))))
+      (setf empty nil listing t)
+      (is string= text (cs-sync-through transport text)))))
+
+(define-test (caldav answer-cut-short)
+  ;; a listing whose text ends in the middle: the sync fails, and nothing is taken for deleted
+  (with-cs-state ()
+    (let* ((server (cs-two-events)) (text "") (cut nil)
+           (transport (cs-altered (cs-transport server)
+                                  (lambda (kind text)
+                                    (if (and cut (eq kind :changes))
+                                        (subseq text 0 (search "</d:response>" text))
+                                        text)))))
+      (setf (cs-server-empty-tokens server) t)
+      (dotimes (i 2) (setf text (cs-sync-through transport text)))
+      (setf cut t)
+      (true (search "cut short" (handler-case (progn (cs-sync-through transport text) "")
+                                  (caldav::caldav-error (e) (princ-to-string e)))))
+      (setf cut nil)
+      (is string= text (cs-sync-through transport text)))))
+
+(define-test (caldav parts-with-no-end)
+  ;; a server that says for ever that there is more, with a new token each time: the events are listed instead
+  (with-cs-state ()
+    (let* ((server (cs-two-events)) (asked 0)
+           (transport (cs-altered (cs-transport server)
+                                  (lambda (kind text)
+                                    (cond ((eq kind :changes)
+                                           (cl-ppcre:regex-replace
+                                            "<d:sync-token>" text
+                                            (format nil "<d:response><d:href>/kiwi/home/</d:href><d:status>HTTP/1.1 507 ~
+                                                         Insufficient Storage</d:status></d:response><d:sync-token>~d" (incf asked))))
+                                          (t text))))))
+      (is = 2 (cs-count-lines "^\\*\\* " (cs-sync-through transport "")))
+      (true (< asked 5) "asked ~d times" asked))))
+
+(defun cs-edited-meanwhile (server text edit)
+  "TEXT, the calendars' file, synced with SERVER while EDIT, a function of it, changed the file."
+  (let ((pass (cs-pass server text)))
+    (cs-taken-in (funcall edit text) (list pass))))
+
+(defmacro with-cs-entry ((server text &rest lines) &body body)
+  "Run BODY with SERVER holding one event, of UID walk@example.org and LINES, at /kiwi/home/walk.ics, and TEXT
+the calendars' file it is synced into, the entry agreed."
+  `(with-cs-state ()
+     (let ((,server (make-cs-server)) (,text ""))
+       (cs-server-put ,server "/kiwi/home/walk.ics" (cs-event-text "UID:walk@example.org" ,@lines))
+       (dotimes (i 2) (setf ,text (cs-sync ,server ,text)))
+       ,@body)))
+
+(define-test (caldav edited-while-a-sync-ran)
+  ;; an entry edited while a sync ran that fetched its event: your words kept in a copy beside it
+  (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+    (cs-server-put server "/kiwi/home/walk.ics"
+                   (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "LOCATION:Pier" "DTSTART;VALUE=DATE:20261109"))
+    (let ((merged (cs-edited-meanwhile server text
+                                       (lambda (text) (cl-ppcre:regex-replace "Walk" text "Walk, at noon")))))
+      (true (search (format nil "** Walk~%:PROPERTIES:~%:UID: walk@example.org~%:LOCATION: Pier~%") merged) "~a" merged)
+      (true (search (format nil "** Walk, at noon :conflict:~%<2026-11-09 Mon>~%") merged) "~a" merged)))
+  ;; a line of your own written meanwhile is kept in the entry: no copy
+  (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+    (cs-server-put server "/kiwi/home/walk.ics"
+                   (cs-event-text "UID:walk@example.org" "SUMMARY:Long walk" "DTSTART;VALUE=DATE:20261109"))
+    (let ((merged (cs-edited-meanwhile server text
+                                       (lambda (text) (concatenate 'string text (format nil "Bring water.~%"))))))
+      (false (search ":conflict:" merged) "~a" merged)
+      (true (search (format nil "** Long walk~%:PROPERTIES:~%:UID: walk@example.org~%:END:~%<2026-11-09 Mon>~%Bring water.~%")
+                    merged)
+            "~a" merged)))
+  ;; a new entry whose heading was edited while it was sent: no UID given by a guess; its event is fetched as new
+  ;; and the entry sent as another, nothing overwritten
+  (with-cs-state ()
+    (let* ((server (make-cs-server))
+           (text (format nil "* Home~%:PROPERTIES:~%:CALENDAR: https://cal.example.org/kiwi/home/~%:END:~%~
+                              ** Wal~%<2026-11-09 Mon>~%** Swim~%<2026-11-10 Tue>~%")))
+      (setf text (cs-edited-meanwhile server text (lambda (text) (cl-ppcre:regex-replace "Wal" text "Walk"))))
+      (is = 1 (cs-count-lines "^:UID: " text) "~a" text)
+      (setf text (cs-sync server text))
+      (is = 3 (hash-table-count (cs-server-events server)))
+      (dolist (title '("Wal" "Walk"))
+        (true (loop for v being the hash-values of (cs-server-events server)
+                    thereis (search (format nil "SUMMARY:~a~c" title #\Return) (cdr v))))
+        (true (search (format nil "** ~a~%" title) text) "~a" text)))))
+
+(define-test (caldav edited-here-deleted-there)
+  ;; an entry edited here whose event was deleted on the server: kept, tagged removed, not lost with its edit,
+  ;; whether edited before the sync or while it ran
+  (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+    (cs-server-delete server "/kiwi/home/walk.ics")
+    (cs-puts server)
+    (let ((merged (cs-sync server (cl-ppcre:regex-replace "Walk" text "Walk, at noon"))))
+      (true (search "** Walk, at noon :removed:" merged) "~a" merged)
+      (is = 0 (cs-puts server))
+      (is = 0 (hash-table-count (cs-server-events server)))))
+  (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+    (cs-server-delete server "/kiwi/home/walk.ics")
+    (let ((merged (cs-edited-meanwhile server text
+                                       (lambda (text) (cl-ppcre:regex-replace "Walk" text "Walk, at noon")))))
+      (true (search "** Walk, at noon :removed:" merged) "~a" merged))))
+
+(define-test (caldav descriptions-are-words)
+  ;; a description with the lines of a drawer, or of a UID, in it: your own lines go into the entry's drawers and
+  ;; none is lost, and no line of the description is taken for the entry's
+  (dolist (words '("notes\\n:LOGBOOK:\\nhello" "notes\\n:PROPERTIES:\\n:X: 1\\n:END:\\nhello"
+                   ":LOGBOOK:\\n:END:\\n:PROPERTIES:\\n:END:"))
+    (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+      (let* ((clock "CLOCK: [2026-11-01 Sun 10:00]--[2026-11-01 Sun 11:00] =>  1:00")
+             (mine (cs-sync server (cl-ppcre:regex-replace
+                                    ":UID: walk@example.org\\n:END:\\n" text
+                                    (format nil ":UID: walk@example.org~%:MINE: 1~%:END:~%:LOGBOOK:~%~a~%:END:~%" clock)))))
+        (cs-server-put server "/kiwi/home/walk.ics"
+                       (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109"
+                                      (concatenate 'string "DESCRIPTION:" words)))
+        (let* ((merged (cs-sync server mine)) (at (search "#+name: description" merged)))
+          (true (search (format nil ":MINE: 1~%:END:~%:LOGBOOK:~%~a~%:END:~%<2026-11-09 Mon>~%#+name:" clock) merged)
+                "~a" merged)
+          (is = 1 (cs-count-lines "^:MINE: 1$" merged))
+          (is = 1 (cs-count-lines "^CLOCK: " merged))
+          (true (search (format nil "~a~%#+end_example" (caldav::ical-text words)) merged :start2 at) "~a" merged)
+          (cs-puts server)
+          (is string= merged (cs-sync server merged))
+          (is = 0 (cs-puts server))))))
+  (is string= (format nil "** A~%#+name: description~%#+begin_example~%:UID: my card~%#+end_example~%")
+      (caldav::without-uid (format nil "** A~%:PROPERTIES:~%:UID: a~%:END:~%#+name: description~%#+begin_example~%~
+                                        :UID: my card~%#+end_example~%")))
+  (is string= (format nil "** A~%DEADLINE: <2026-11-09 Mon>~%:PROPERTIES:~%:UID: a~%:END:~%#+begin_example~%~
+                           :PROPERTIES:~%:END:~%#+end_example~%")
+      (caldav::with-uid (format nil "** A~%DEADLINE: <2026-11-09 Mon>~%#+begin_example~%:PROPERTIES:~%:END:~%~
+                                     #+end_example~%")
+                        "a"))
+  ;; what stands in a block of your own stays there
+  (let ((block (format nil "#+begin_src org~%:PROPERTIES:~%:X: 1~%:END:~%<2026-11-09 Mon>~%#+end_src")))
+    (multiple-value-bind (props logbook body) (caldav::own-lines (format nil "** A~%<2026-11-10 Tue>~%~a~%" block))
+      (is equal '() props)
+      (is equal '() logbook)
+      (is string= block (format nil "~{~a~^~%~}" body)))))
+
+(define-test (caldav subheadings-keep-their-entry)
+  ;; a heading of yours under an entry stays under it: when its event is gone, and when a copy is put beside it
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text "") (mine (format nil "*** TODO my own subtask~%my notes~%")))
+      (loop for (name day) in '(("first" "20261109") ("second" "20261110"))
+            do (cs-server-put server (format nil "/kiwi/home/~a.ics" name)
+                              (cs-event-text (format nil "UID:~a" name) (format nil "SUMMARY:The ~a" name)
+                                             (format nil "DTSTART;VALUE=DATE:~a" day)))
+               (setf text (cs-sync server text)))
+      (setf text (cs-sync server (concatenate 'string text mine)))
+      (cs-server-put server "/kiwi/home/second.ics"
+                     (cs-event-text "UID:second" "SUMMARY:Theirs" "DTSTART;VALUE=DATE:20261110"))
+      ;; another fetched for the first time too: the copy comes before it, on lines of its own
+      (cs-server-put server "/kiwi/home/third.ics"
+                     (cs-event-text "UID:third" "SUMMARY:The third" "DTSTART;VALUE=DATE:20261111"))
+      (let ((both (cs-sync server (string-right-trim '(#\Newline) (cl-ppcre:regex-replace "The second" text "Mine")))))
+        (true (search (format nil "<2026-11-10 Tue>~%~a** Mine :conflict:~%<2026-11-10 Tue>~%** The third~%" mine) both)
+              "~a" both)
+        (cs-server-delete server "/kiwi/home/second.ics")
+        (let ((gone (cs-sync server both)))
+          (true (search (format nil "** Theirs :removed:~%:PROPERTIES:~%:UID: second~%:END:~%[2026-11-10 Tue]~%~a" mine)
+                        gone)
+                "~a" gone))))))
+
+(define-test (caldav event-that-cannot-be-read-said)
+  ;; an event that is no calendar file, or whose entry cannot be written, is said and the others are fetched
+  (with-cs-state ()
+    (let ((server (make-cs-server)))
+      (cs-server-put server "/kiwi/home/bad.ics"
+                     (cs-ical-lines "BEGIN:VCALENDAR" "BEGIN:VEVENT" "UID:bad" "no colon here" "END:VEVENT"
+                                    "END:VCALENDAR"))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109"))
+      (let ((pass (cs-pass server "")))
+        (is = 1 (caldav::calendar-pass-fetched pass))
+        (is = 1 (length (caldav::calendar-pass-failed pass)))
+        (true (search "the event at https://cal.example.org/kiwi/home/bad.ics could not be read (Not a calendar file"
+                      (or (first (caldav::calendar-pass-failed pass)) "")))))))
+
+(define-test (caldav empty-calendar-has-its-heading)
+  ;; a calendar with no events gets its heading at the first sync, once; one that had events and lost its heading
+  ;; here is not given an empty one
+  (with-cs-state ()
+    (let* ((server (make-cs-server)) (text (cs-sync server "")))
+      (is string= (format nil "* Home & garden~%:PROPERTIES:~%:CALENDAR: https://cal.example.org/kiwi/home/~%:END:~%")
+          text)
+      (is string= text (cs-sync server text))
+      (false (caldav::calendar-pass-edits-p (cs-pass server text)))
+      ;; deleted here while the calendar has no events: it comes back
+      (is string= text (cs-sync server ""))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109"))
+      (true (search "** Walk" (cs-sync server text)))
+      (is string= "" (cs-sync server "")))))
+
+(defun cs-walk (server)
+  "The calendar file SERVER holds at /kiwi/home/walk.ics."
+  (cdr (gethash "/kiwi/home/walk.ics" (cs-server-events server))))
+
+(define-test (caldav moved-occurrence-keeps-its-length)
+  ;; one occurrence moved and made longer: kept so when another is cancelled, and when it is moved again; one as
+  ;; long as the event follows the event's length
+  (flet ((calendar (end)
+           (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0"
+                          "BEGIN:VEVENT" "UID:walk@example.org" "SUMMARY:Stand-up"
+                          "DTSTART;TZID=Europe/Stockholm:20261109T090000" "DTEND;TZID=Europe/Stockholm:20261109T100000"
+                          "RRULE:FREQ=WEEKLY" "END:VEVENT"
+                          "BEGIN:VEVENT" "UID:walk@example.org" "SUMMARY:Workshop"
+                          "RECURRENCE-ID;TZID=Europe/Stockholm:20261116T090000"
+                          "DTSTART;TZID=Europe/Stockholm:20261117T130000"
+                          (format nil "DTEND;TZID=Europe/Stockholm:20261117T~a0000" end) "END:VEVENT"
+                          "END:VCALENDAR")))
+    (with-cs-state ()
+      (let ((server (make-cs-server)) (text ""))
+        (cs-server-put server "/kiwi/home/walk.ics" (calendar 17))
+        (dotimes (i 2) (setf text (cs-sync server text)))
+        (let ((note (tuatara:org-occurrence-note :cancelled (cons (tuatara:day-number 2026 11 23) 900) nil (cs-now))))
+          (setf text (cs-sync server (cl-ppcre:regex-replace ":LOGBOOK:\\n" text (format nil ":LOGBOOK:~%~a~%" note))))
+          (true (search "EXDATE;TZID=Europe/Stockholm:20261123T090000" (cs-walk server)))
+          (true (search "DTEND;TZID=Europe/Stockholm:20261117T170000" (cs-walk server)) "~a" (cs-walk server)))
+        ;; moved again here, to the day after
+        (cs-sync server (cl-ppcre:regex-replace-all "to \\[2026-11-17 Tue 13:00\\]" text "to [2026-11-18 Wed 13:00]"))
+        (true (search "DTSTART;TZID=Europe/Stockholm:20261118T130000" (cs-walk server)) "~a" (cs-walk server))
+        (true (search "DTEND;TZID=Europe/Stockholm:20261118T170000" (cs-walk server)) "~a" (cs-walk server))))
+    (with-cs-state ()
+      (let ((server (make-cs-server)) (text ""))
+        (cs-server-put server "/kiwi/home/walk.ics" (calendar 14))
+        (dotimes (i 2) (setf text (cs-sync server text)))
+        (cs-sync server (cl-ppcre:regex-replace "09:00-10:00" text "09:00-11:00"))
+        (true (search "DTEND;TZID=Europe/Stockholm:20261117T150000" (cs-walk server)) "~a" (cs-walk server))))))
+
+(defun cs-task-edited (lines regex replacement)
+  "What a server holds of a task of LINES once its entry, REGEX in it replaced by REPLACEMENT, is synced; the
+entry as first written as a second value."
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (apply #'cs-ical-lines
+                            (append '("BEGIN:VCALENDAR" "VERSION:2.0" "BEGIN:VTODO" "UID:walk@example.org") lines
+                                    '("END:VTODO" "END:VCALENDAR"))))
+      (dotimes (i 2) (setf text (cs-sync server text)))
+      (is = 0 (cs-puts server) "a task not changed is not sent: ~a" text)
+      (let ((edited (cl-ppcre:regex-replace regex text replacement)))
+        (false (string= edited text) "~a" text)
+        (cs-sync server edited)
+        (is = 1 (cs-puts server) "sent once: ~a" edited))
+      (values (cs-walk server) text))))
+
+(defun cs-says (text &rest lines)
+  "Check that TEXT, a calendar file, has each of LINES."
+  (dolist (line lines) (true (search (format nil "~%~a~c~%" line #\Return) text) "~a in ~a" line text)))
+
+(define-test (caldav repeating-task-keeps-its-rule)
+  (let ((lines '("SUMMARY:Water plants" "DTSTART;VALUE=DATE:20261109" "DUE;VALUE=DATE:20261110" "RRULE:FREQ=WEEKLY"
+                 "EXDATE;VALUE=DATE:20261123")))
+    ;; its title changed: its dates and its rule as they were; the entry says that it repeats
+    (multiple-value-bind (sent entry) (cs-task-edited lines "Water plants" "Water all plants")
+      (cs-says sent "SUMMARY:Water all plants" "DTSTART;VALUE=DATE:20261109" "DUE;VALUE=DATE:20261110"
+               "RRULE:FREQ=WEEKLY" "EXDATE;VALUE=DATE:20261123")
+      (true (search ":RRULE: FREQ=WEEKLY" entry) "~a" entry))
+    ;; its deadline changed: the rule stays
+    (cs-says (cs-task-edited lines "DEADLINE: <2026-11-10 Tue>" "DEADLINE: <2026-11-11 Wed>")
+             "DUE;VALUE=DATE:20261111" "DTSTART;VALUE=DATE:20261109" "RRULE:FREQ=WEEKLY")))
+
+(define-test (caldav tasks-of-no-deadline)
+  ;; a task with no date, done here
+  (let ((sent (cs-task-edited '("SUMMARY:Buy milk") "TODO Buy" "DONE Buy")))
+    (cs-says sent "BEGIN:VTODO" "STATUS:COMPLETED")
+    (false (search "DTSTART" sent)))
+  ;; one with a start alone, moved and done: still a task, with no end
+  (let ((sent (cs-task-edited '("SUMMARY:Begin" "DTSTART;VALUE=DATE:20261109") "TODO Begin\\nSCHEDULED: <2026-11-09 Mon>"
+                              (format nil "DONE Begin~%SCHEDULED: <2026-11-12 Thu>"))))
+    (cs-says sent "DTSTART;VALUE=DATE:20261112" "STATUS:COMPLETED")
+    (false (search "DTEND" sent) "~a" sent))
+  ;; a finished one whose title is changed: when it was done is kept, to the second; opened again, it is gone
+  (let ((lines '("SUMMARY:Was done" "STATUS:COMPLETED" "COMPLETED:20261101T100012Z")))
+    (cs-says (cs-task-edited lines "Was done" "Was done well") "COMPLETED:20261101T100012Z" "STATUS:COMPLETED")
+    (let ((sent (cs-task-edited lines "DONE Was done\\nCLOSED: [^\\n]*\\n" (format nil "TODO Was done~%"))))
+      (cs-says sent "STATUS:NEEDS-ACTION")
+      (false (search "COMPLETED" sent) "~a" sent)))
+  ;; how long it takes, kept; a date on a line of its own in a task is yours, and stays when the task is fetched
+  (cs-says (cs-task-edited '("SUMMARY:Paint" "DTSTART;VALUE=DATE:20261109" "DURATION:P3D") "Paint" "Paint it")
+           "DTSTART;VALUE=DATE:20261109" "DURATION:P3D")
+  (is equal '("<2026-11-12 Thu>")
+      (nth-value 2 (caldav::own-lines (format nil "** TODO Paint~%:PROPERTIES:~%:UID: p~%:END:~%<2026-11-12 Thu>~%")
+                                      :task t))))
+
+(define-test (caldav categories-named-as-marks)
+  ;; a category named as one of the tags the sync marks entries with is no such mark: kept, and the event synced
+  (dolist (category '("cancelled" "conflict" "removed"))
+    (with-cs-entry (server text "SUMMARY:Walk" "STATUS:CONFIRMED" (format nil "CATEGORIES:Outdoors,~a" category)
+                           "DTSTART;VALUE=DATE:20261109")
+      (true (search "** Walk :Outdoors:" text) "~a" text)
+      (cs-puts server)
+      (cs-sync server (cl-ppcre:regex-replace "Walk" text "Long walk"))
+      (is = 1 (cs-puts server))
+      (cs-says (cs-walk server) "SUMMARY:Long walk" "STATUS:CONFIRMED" (format nil "CATEGORIES:Outdoors,~a" category)))))
+
+(define-test (caldav no-title-is-no-title)
+  ;; the words written for an event with no title are not sent as its title; a title given here is
+  (with-cs-entry (server text "DTSTART;VALUE=DATE:20261109")
+    (let ((text (cs-sync server (cl-ppcre:regex-replace ":END:\\n<" text (format nil ":LOCATION: Pier~%:END:~%<")))))
+      (cs-says (cs-walk server) "LOCATION:Pier")
+      (false (search "SUMMARY" (cs-walk server)) "~a" (cs-walk server))
+      (cs-sync server (cl-ppcre:regex-replace "\\(no title\\)" text "Walk"))
+      (cs-says (cs-walk server) "SUMMARY:Walk"))))
+
+(defun cs-nightly (&rest lines)
+  "The calendar file of a shift every night since 2025, its times ones Org cannot say, and LINES."
+  (apply #'cs-event-text "UID:walk@example.org" "SUMMARY:Night shift"
+         "DTSTART;TZID=Europe/Stockholm:20250101T220000" "DTEND;TZID=Europe/Stockholm:20250102T060000" lines))
+
+(defun cs-days-of (text)
+  "The days of the timestamps of TEXT that stand at the beginning of a line, as written (2026-11-09), in order."
+  (let ((days '()))
+    (cl-ppcre:do-register-groups (day) ("(?m)^<(\\d{4}-\\d\\d-\\d\\d)" text) (push day days))
+    (nreverse days)))
+
+(define-test (caldav times-ahead-written-first)
+  ;; more times than are written: the next ones, and the entry says until when; they are in order, each once
+  (let* ((calendar (first (caldav::icalendar-read (cs-nightly "RRULE:FREQ=DAILY"))))
+         (entry (caldav::event-entry (first (caldav::uid-groups calendar)) calendar :zone (cs-zone) :now (cs-now)))
+         (days (cs-days-of entry)))
+    (is = 500 (length days))
+    (is string= "2026-10-28" (first days))
+    (is string= "2028-03-10" (first (last days)))
+    (true (search ":WRITTEN-UNTIL: [2028-03-10 Fri]" entry) "~a" (subseq entry 0 300)))
+  ;; a rule that ends and whose times are all written: nothing more to say, and those gone by are there
+  (let* ((calendar (first (caldav::icalendar-read (cs-nightly "RRULE:FREQ=DAILY;UNTIL=20261102T220000Z"))))
+         (entry (caldav::event-entry (first (caldav::uid-groups calendar)) calendar :zone (cs-zone) :now (cs-now)))
+         (days (cs-days-of entry)))
+    (is string= "2026-11-02" (first (last days)))
+    (true (string< (first days) "2025-12-01"))
+    (is equal (remove-duplicates days :test #'string=) days)
+    (false (search "WRITTEN-UNTIL" entry))))
+
+(defun cs-replaced (text &rest pairs)
+  "TEXT with each of PAIRS, a regular expression and what replaces it, replaced; each must be in it."
+  (loop for (regex replacement) on pairs by #'cddr
+        do (let ((new (cl-ppcre:regex-replace regex text replacement)))
+             (false (string= new text) "~a in ~a" regex text)
+             (setf text new)))
+  text)
+
+(define-test (caldav times-written-out-renewed)
+  ;; the times written out of an event that goes on are written again by a sync before they run out, the server
+  ;; having said nothing, also when a line of yours was added since; your lines stay, nothing is sent, and a day's
+  ;; other syncs look no more
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text "") (now (cs-now)) (looked 0)
+          (caldav::*times-looked-at* (make-hash-table :test 'equal)))
+      (flet ((sync (days)
+               (setf now (+ (cs-now) (* 86400 days))
+                     text (let ((caldav::*transport* (cs-transport server))
+                                (account '(:name "Home" :url "https://cal.example.org/" :user "kiwi" :password "p\"w")))
+                            (let* ((calendar (first (caldav::account-calendars account)))
+                                   (section (caldav::section-of
+                                             (caldav::calendar-sections text (caldav::file-entries text))
+                                             (getf calendar :url)))
+                                   (pass (caldav::sync-calendar account calendar section :zone (cs-zone) :now now)))
+                              (cs-taken-in text (list pass)))))))
+        (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "RRULE:FREQ=DAILY"))
+        (sync 0)
+        (sync 0)
+        (cs-puts server)
+        (let ((before text))
+          (sync 200)
+          (is string= before text)
+          (sb-int:encapsulate 'caldav::agreed-calendar 'cs-read (lambda (f &rest arguments)
+                                                                   (incf looked) (apply f arguments)))
+          (unwind-protect
+               ;; a line of yours added meanwhile: the times are written again by that sync too
+               (progn (setf text (concatenate 'string text (format nil "Bring a torch.~%")))
+                      (sync 300)
+                      (is string= "2029-01-04" (first (last (cs-days-of text))))
+                      (true (search "Bring a torch." text))
+                      (false (search ":conflict:" text))
+                      (sync 300)
+                      (let ((read looked)) (sync 300) (is = read looked)))
+            (sb-int:unencapsulate 'caldav::agreed-calendar 'cs-read))
+          (is = 0 (cs-puts server)))
+        ;; retitled here when they are due: sent, and written again by that sync
+        (setf text (cs-replaced text "\\*\\* Night shift" "** Late shift"))
+        (sync 700)
+        (is = 1 (cs-puts server))
+        (true (search "SUMMARY:Late shift" (cs-walk server)))
+        (true (string< "2029-01-04" (first (last (cs-days-of (cs-replaced text ":WRITTEN-UNTIL:[^\\n]*" "")))))
+              "~a" text)
+        ;; an entry of an older caldav, which says no day: written again too
+        (setf text (cl-ppcre:regex-replace ":WRITTEN-UNTIL:[^\\n]*\\n" text ""))
+        (sync 301) (sync 302)
+        (true (search ":WRITTEN-UNTIL:" text))
+        ;; one that ends, its last times left out by an older caldav; complete, it is left alone
+        (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "RRULE:FREQ=DAILY;UNTIL=20271001T220000Z"))
+        (sync 303)
+        (false (search "WRITTEN-UNTIL" text))
+        (let ((whole text))
+          (setf text (cl-ppcre:regex-replace "<2027-09-30[^\\n]*\\n<2027-10-01[^\\n]*\\n" text ""))
+          (false (string= whole text))
+          (sync 303)
+          (sync 304)
+          (is string= "2027-10-01" (first (last (cs-days-of text)))))))))
+
+(define-test (caldav subscription-written-again)
+  ;; a subscription whose server says it did not change is fetched and written again once its file is old, as the
+  ;; times of its events are written for the days around then
+  (with-cs-state ()
+    (let* ((subscription '(:name "Shifts" :url "https://cal.example.invalid/s.ics"))
+           (caldav::*transport* (lambda (method url &key headers &allow-other-keys)
+                                  (declare (ignore method url))
+                                  (if (assoc "If-None-Match" headers :test #'string-equal)
+                                      (values 304 '() "")
+                                      (values 200 '(("etag" . "\"1\"")) (cs-nightly "RRULE:FREQ=DAILY"))))))
+      (flet ((last-day (days)
+               (caldav::fetch-subscription subscription :zone (cs-zone) :now (+ (cs-now) (* 86400 days)))
+               (first (last (cs-days-of (tuatara:file-text (caldav::subscription-file subscription "org")))))))
+        (cs-forget-subscription subscription)
+        (is string= "2028-03-10" (last-day 0))
+        (is string= "2028-03-10" (last-day 20))
+        (is string= "2028-04-19" (last-day 40))
+        (cs-forget-subscription subscription)))))
+
+(define-test (caldav entries-left-out-of-a-file-said)
+  ;; an entry whose times no calendar can say is left out of a calendar file, named with why
+  (with-test-directory (dir)
+    (let* ((path (namestring (merge-pathnames "out.ics" dir)))
+           (text (format nil "* Good~%<2026-11-09 Mon>~%* Bad~%<2026-11-09 Mon>~%<2026-11-10 Tue +1w>~%~
+                              * Odd~%<%%(diary-date '(2 7) 3 t)>~%* Some day~%"))
+           (job (caldav::make-calendar-export-job nil (tuatara:org-agenda-file-entries "/x/a.org" text) path))
+           (said '()))
+      (caldav::export-entries-work job)
+      (sb-int:encapsulate 'tuatara:message 'cs-said (lambda (f control &rest arguments)
+                                                      (declare (ignore f))
+                                                      (push (apply #'format nil control arguments) said)))
+      (unwind-protect (caldav::job-take-in job) (sb-int:unencapsulate 'tuatara:message 'cs-said))
+      (true (search "1 entry written to" (first said)) "~a" said)
+      (true (search "left out: Bad (only the first of an entry's times may repeat), Odd (" (first said)) "~a" said)
+      (false (search "Some day" (first said)) "~a" said))))
+
+(define-test (caldav failures-told-once-a-source)
+  ;; a subscription that fails each time it is asked is told of once, though the syncs between do not ask it;
+  ;; once it answered, its next failure is told again
+  (with-cs-state ()
+    (let* ((failing t) (told 0)
+           (tuatara-user::*caldav-accounts* '())
+           (tuatara-user::*caldav-subscriptions* '((:name "Holidays" :url "https://cal.example.invalid/h.ics")))
+           (caldav::*told-last* nil) (caldav::*idle-sync* nil)
+           (caldav::*subscriptions-asked* (make-hash-table :test 'equal))
+           (caldav::*transport* (lambda (method url &key &allow-other-keys)
+                                  (declare (ignore method url))
+                                  (values (if failing 500 200) '()
+                                          (cs-event-text "UID:h" "SUMMARY:Holiday" "DTSTART;VALUE=DATE:20261225")))))
+      (flet ((sync (&key asking)
+               (when asking (clrhash caldav::*subscriptions-asked*))
+               (let ((job (caldav::make-caldav-job nil t)))
+                 (caldav::sync-work job)
+                 (caldav::sync-said job nil))))
+        (sb-int:encapsulate 'tuatara:notify 'cs-told (lambda (f &rest arguments)
+                                                       (declare (ignore f arguments))
+                                                       (incf told)))
+        (sb-int:encapsulate 'tuatara:message 'cs-told (lambda (f &rest arguments) (declare (ignore f arguments)) nil))
+        (unwind-protect
+             (progn (cs-forget-subscription (first tuatara-user::*caldav-subscriptions*))
+                    (dotimes (hour 3) (sync :asking t) (sync) (sync))
+                    (is = 1 told)
+                    (setf failing nil)
+                    (sync :asking t)
+                    (setf failing t)
+                    (sync :asking t)
+                    (is = 2 told))
+          (cs-forget-subscription (first tuatara-user::*caldav-subscriptions*))
+          (sb-int:unencapsulate 'tuatara:notify 'cs-told)
+          (sb-int:unencapsulate 'tuatara:message 'cs-told))))))
+
+(defun cs-edited (server text regex replacement)
+  "TEXT, the calendars' file, with REGEX in it replaced by REPLACEMENT, synced with SERVER; the edit must change it."
+  (let ((edited (cl-ppcre:regex-replace regex text replacement)))
+    (false (string= edited text) "~a in ~a" regex text)
+    (cs-sync server edited)))
+
+(define-test (caldav alarms-kept)
+  ;; an event's alarms go back with it, whatever is edited here: its words, its times, a time of it moved
+  (let ((alarm '("BEGIN:VALARM" "ACTION:DISPLAY" "TRIGGER:-PT15M" "DESCRIPTION:Soon" "END:VALARM")))
+    (flet ((sent (lines regex replacement &optional (kind "VEVENT"))
+             (with-cs-state ()
+               (let ((server (make-cs-server)) (text ""))
+                 (cs-server-put server "/kiwi/home/walk.ics"
+                                (apply #'cs-ical-lines
+                                       `("BEGIN:VCALENDAR" "VERSION:2.0" ,(format nil "BEGIN:~a" kind)
+                                         "UID:walk@example.org" "SUMMARY:Walk" ,@lines ,@alarm
+                                         ,(format nil "END:~a" kind) "END:VCALENDAR")))
+                 (dotimes (i 2) (setf text (cs-sync server text)))
+                 (cs-edited server text regex replacement)
+                 (is = 1 (cs-puts server))
+                 (cs-walk server)))))
+      (dolist (text (list (sent '("DTSTART:20261109T080000Z") "Walk" "Walk far")
+                          (sent '("DTSTART:20261109T080000Z") "2026-11-09 Mon" "2026-11-10 Tue")
+                          (sent '("DTSTART:20261109T080000Z" "RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=-1")
+                                "Walk" "Walk far")
+                          (sent '("DUE;VALUE=DATE:20261109") "TODO" "DONE" "VTODO")))
+        (is = 1 (cs-count-lines "(?m)^BEGIN:VALARM" text) "~a" text)
+        (cs-says text "TRIGGER:-PT15M"))
+      ;; one time of a repeating event moved here: it has the event's alarm too
+      (let ((text (sent '("DTSTART;TZID=Europe/Stockholm:20261109T090000" "RRULE:FREQ=WEEKLY")
+                        ":END:\\n(?=<)"
+                        (format nil ":END:~%:LOGBOOK:~%~a~%:END:~%"
+                                (tuatara:org-occurrence-note :moved (cons (tuatara:day-number 2026 11 16) 900)
+                                                             (cons (tuatara:day-number 2026 11 17) 1000) (cs-now))))))
+        (is = 2 (cs-count-lines "(?m)^BEGIN:VALARM" text) "~a" text)))))
+
+(define-test (caldav changes-follow-a-new-time-of-day)
+  ;; a weekly event moved to another time of day here: its times cancelled, moved and changed stay those times,
+  ;; at the second change as at the first, and one the calendar named at no time of the event's stays as it is
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0"
+                                    "BEGIN:VEVENT" "UID:walk@example.org" "SUMMARY:Walk"
+                                    "DTSTART;TZID=Europe/Stockholm:20261109T090000"
+                                    "DTEND;TZID=Europe/Stockholm:20261109T100000" "RRULE:FREQ=WEEKLY"
+                                    "EXDATE;TZID=Europe/Stockholm:20261130T090000"
+                                    "EXDATE;TZID=Europe/Stockholm:20261207T070000" "END:VEVENT"
+                                    "BEGIN:VEVENT" "UID:walk@example.org" "SUMMARY:Long walk"
+                                    "RECURRENCE-ID;TZID=Europe/Stockholm:20261116T090000"
+                                    "DTSTART;TZID=Europe/Stockholm:20261116T130000"
+                                    "DTEND;TZID=Europe/Stockholm:20261116T170000" "END:VEVENT"
+                                    "BEGIN:VEVENT" "UID:walk@example.org" "SUMMARY:Walk with Kim"
+                                    "RECURRENCE-ID;TZID=Europe/Stockholm:20261123T090000"
+                                    "DTSTART;TZID=Europe/Stockholm:20261123T090000"
+                                    "DTEND;TZID=Europe/Stockholm:20261123T100000" "END:VEVENT" "END:VCALENDAR"))
+      (dotimes (i 2) (setf text (cs-sync server text)))
+      (loop for (from to sent) in '(("09:00-10:00 \\+1w" "10:00-11:00 +1w" "10") ("10:00-11:00 \\+1w" "11:00-12:00 +1w" "11")
+                                    ("Walk" "Stroll" "11"))
+            do (setf text (cs-edited server text from to))
+               (flet ((at (name day) (format nil "~a;TZID=Europe/Stockholm:~aT~a0000" name day sent)))
+                 (cs-says (cs-walk server) (at "DTSTART" 20261109) (at "RECURRENCE-ID" 20261116) "SUMMARY:Long walk"
+                          "DTSTART;TZID=Europe/Stockholm:20261116T130000" "DTEND;TZID=Europe/Stockholm:20261116T170000"
+                          (at "RECURRENCE-ID" 20261123) "SUMMARY:Walk with Kim" (at "DTSTART" 20261123))
+                 (true (search (format nil "20261130T~a0000" sent) (cs-walk server)) "~a" (cs-walk server))
+                 (true (search "20261207T070000" (cs-walk server)) "~a" (cs-walk server)))))))
+
+(defun cs-synced (server text &key (days 0) (zone (cs-zone)) (edit #'identity))
+  "TEXT, the calendars' file, synced with SERVER DAYS after CS-NOW on ZONE's clock, changed by EDIT, a function of
+the text, while the sync ran: its new text, and the pass."
+  (let* ((caldav::*transport* (cs-transport server))
+         (account '(:name "Home" :url "https://cal.example.org/" :user "kiwi" :password "p\"w"))
+         (calendar (first (caldav::account-calendars account)))
+         (section (caldav::section-of (caldav::calendar-sections text (caldav::file-entries text))
+                                      (getf calendar :url)))
+         (pass (caldav::sync-calendar account calendar section :zone zone :now (+ (cs-now) (* 86400 days)))))
+    (values (cs-taken-in (funcall edit text) (list pass)) pass)))
+
+(defun cs-stamps (text)
+  "The lines of TEXT that are timestamps."
+  (remove-if-not (lambda (line) (uiop:string-prefix-p "<" line)) (uiop:split-string text :separator '(#\Newline))))
+
+(defun cs-read-back (event &key (days 0))
+  "The timestamps the package writes for EVENT, a calendar file, DAYS after CS-NOW: its times as its reader reads
+them."
+  (cs-stamps (caldav::calendar-entries (first (caldav::icalendar-read event))
+                                       :zone (cs-zone) :now (+ (cs-now) (* 86400 days)))))
+
+(define-test (caldav added-periods-last-their-own-length)
+  ;; an added date of a period (RDATE;VALUE=PERIOD) of an event whose times are written out lasts to its end, or
+  ;; for its length
+  (let ((stamps (cs-stamps (cs-entries (cs-calendar "BEGIN:VEVENT" "UID:night@example.org" "SUMMARY:Night shift"
+                                                    "DTSTART;TZID=Europe/Stockholm:20261130T220000"
+                                                    "DTEND;TZID=Europe/Stockholm:20261201T060000"
+                                                    "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"
+                                                    (concatenate 'string "RDATE;VALUE=PERIOD;TZID=Europe/Stockholm:"
+                                                                 "20261024T230000/PT10H,"
+                                                                 "20261110T230000/20261111T090000,"
+                                                                 "20261112T200000/PT1H30M")
+                                                    "END:VEVENT")))))
+    ;; a length in hours is time passed, across the clock's change on 25 October too
+    (is equal '("<2026-10-24 Sat 23:00>--<2026-10-25 Sun 08:00>" "<2026-11-10 Tue 23:00>--<2026-11-11 Wed 09:00>"
+                "<2026-11-12 Thu 20:00-21:30>" "<2026-11-30 Mon 22:00>--<2026-12-01 Tue 06:00>")
+        (subseq stamps 0 4)))
+  ;; and so is an event's own length (DURATION)
+  (is equal '("<2026-10-24 Sat 23:00>--<2026-10-25 Sun 08:00>")
+      (cs-stamps (cs-entries (cs-calendar "BEGIN:VEVENT" "UID:late@example.org" "SUMMARY:Late shift"
+                                          "DTSTART;TZID=Europe/Stockholm:20261024T230000" "DURATION:PT10H"
+                                          "END:VEVENT")))))
+
+(define-test (caldav written-out-sent-again-as-written)
+  ;; a cancel taken back while the sync deleted an event of times written out: the event sent anew has the times
+  ;; as they were written, the one left out and the one moved too, and goes on after them
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0" "BEGIN:VEVENT" "UID:walk@example.org"
+                                    "SUMMARY:Night shift" "DTSTART;TZID=Europe/Stockholm:20250101T220000"
+                                    "DTEND;TZID=Europe/Stockholm:20250102T060000" "RRULE:FREQ=DAILY"
+                                    "EXDATE;TZID=Europe/Stockholm:20261105T220000" "END:VEVENT"
+                                    "BEGIN:VEVENT" "UID:walk@example.org" "SUMMARY:Night shift"
+                                    "RECURRENCE-ID;TZID=Europe/Stockholm:20261110T220000"
+                                    "DTSTART;TZID=Europe/Stockholm:20261110T230000"
+                                    "DTEND;TZID=Europe/Stockholm:20261111T070000" "END:VEVENT"
+                                    "BEGIN:VEVENT" "UID:walk@example.org" "SUMMARY:Night shift"
+                                    "RECURRENCE-ID;TZID=Europe/Stockholm:20261112T220000"
+                                    "DTSTART;TZID=Europe/Stockholm:20261112T220000"
+                                    "DTEND;TZID=Europe/Stockholm:20261113T080000" "END:VEVENT" "END:VCALENDAR"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (flet ((stamps (text) (cs-stamps text)))
+        (let ((before (stamps text)))
+          ;; the last day written is that of the last time written, a time left out not counted among them
+          (true (search ":WRITTEN-UNTIL: [2028-03-11 Sat]" text) "~a" (subseq text 0 300))
+          (true (member "<2026-11-10 Tue 23:00>--<2026-11-11 Wed 07:00>" before :test #'string=))
+          (true (member "<2026-11-12 Thu 22:00>--<2026-11-13 Fri 08:00>" before :test #'string=))
+          (false (member "<2026-11-05 Thu 22:00>--<2026-11-06 Fri 06:00>" before :test #'string=))
+          (setf text (cs-synced server (cs-replaced text "Night" "CANCELLED Night") :edit (constantly text)))
+          (is = 0 (hash-table-count (cs-server-events server)))
+          (dotimes (i 2) (setf text (cs-synced server text)))
+          (is = 1 (hash-table-count (cs-server-events server)))
+          (is equal before (stamps text))
+          ;; the event sent, read back, has those times, and goes on after them; in the plainest form: its start
+          ;; the first time written, the rule's times not written left out, a time moved added, one longer changed
+          (let* ((sent (loop for (nil . e) being the hash-values of (cs-server-events server) return e))
+                 (unfolded (cl-ppcre:regex-replace-all "\\r\\n[ \\t]" sent "")))
+            (is equal before (cs-read-back sent))
+            (cs-says unfolded "RRULE:FREQ=DAILY"
+                     (format nil "DTSTART;TZID=Europe/Stockholm:~aT220000" (remove #\- (subseq (first before) 1 11)))
+                     "EXDATE;TZID=Europe/Stockholm:20261105T220000,20261110T220000"
+                     "RDATE;TZID=Europe/Stockholm:20261110T230000"
+                     "RECURRENCE-ID;TZID=Europe/Stockholm:20261112T220000"
+                     "DTEND;TZID=Europe/Stockholm:20261113T080000")
+            (is = 1 (cs-count-lines "^RDATE" unfolded))
+            (false (search "UNTIL=" unfolded)))
+          ;; a rule that cannot be read is said
+          (let* ((entry (subseq text (search "** " text)))
+                 (copy (cs-replaced entry ":UID: [^\\n]*\\n" "" "FREQ=DAILY" "FREQ=SOMETIMES" "Night" "Day")))
+            (multiple-value-bind (after pass) (cs-synced server (concatenate 'string text copy))
+              (declare (ignore after))
+              (true (find-if (lambda (f) (search "its rule cannot be read: FREQ=SOMETIMES" f))
+                             (caldav::calendar-pass-failed pass))
+                    "~a" (caldav::calendar-pass-failed pass))))))))
+  ;; a rule that ends after a count, after the times written, is not sent from a start it does not have: the
+  ;; entry is said
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "RRULE:FREQ=DAILY;COUNT=2000"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (setf text (cs-synced server (cs-replaced text "Night" "CANCELLED Night") :edit (constantly text)))
+      (multiple-value-bind (after pass) (cs-synced server text)
+        (is = 0 (hash-table-count (cs-server-events server)))
+        (true (find-if (lambda (f) (search "counts its times from a start not written" f))
+                       (caldav::calendar-pass-failed pass)))
+        (true (search "** Night shift" after)))))
+  ;; one that ends within the times written ends at the last of them
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "RRULE:FREQ=DAILY;COUNT=900"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (false (search ":WRITTEN-UNTIL:" text))
+      (let ((before (cs-stamps text)))
+        (setf text (cs-synced server (cs-replaced text "Night" "CANCELLED Night") :edit (constantly text)))
+        (dotimes (i 2) (setf text (cs-synced server text)))
+        (let ((sent (loop for (nil . e) being the hash-values of (cs-server-events server) return e)))
+          (is equal before (cs-read-back (or sent "")))
+          (cs-says (or sent "") "RRULE:FREQ=DAILY;UNTIL=20270619T200000Z")
+          (false (search "RDATE" (or sent ""))))))))
+
+(define-test (caldav renewed-entry-deleted-meanwhile)
+  ;; an entry deleted while the sync that wrote its times again ran stays deleted
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "RRULE:FREQ=DAILY"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (let ((after (cs-synced server text :days 300
+                                          :edit (lambda (text) (subseq text 0 (search "** Night shift" text))))))
+        (false (search "Night shift" after) "~a" after)))))
+
+(define-test (caldav copy-chosen-of-alike-entries)
+  ;; an entry and its copy with its UID, each changed as much: the first is the event's
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/one.ics"
+                     (cs-event-text "UID:one@example.org" "SUMMARY:One" "DTSTART;VALUE=DATE:20261109"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (let* ((entry (subseq text (search "** " text)))
+             (placed (lambda (entry room) (cs-replaced entry ":END:" (format nil ":LOCATION: ~a~%:END:" room)))))
+        (setf text (concatenate 'string (subseq text 0 (search "** " text))
+                                (funcall placed entry "Room 1") (funcall placed entry "Room 2")))
+        (cs-synced server text)
+        (cs-says (cdr (gethash "/kiwi/home/one.ics" (cs-server-events server))) "LOCATION:Room 1")))))
+
+(define-test (caldav repeating-task-done-counts-its-times)
+  ;; a time left out is passed over whatever zone it is written in, and counts in the rule's count; a part of
+  ;; another name that ends in COUNT is left alone; one of two rules is never moved
+  (flet ((done-once (&rest lines)
+           (with-cs-state ()
+             (let ((server (make-cs-server)) (text ""))
+               (cs-server-put server "/kiwi/home/walk.ics"
+                              (apply #'cs-ical-lines
+                                     (append '("BEGIN:VCALENDAR" "VERSION:2.0" "BEGIN:VTODO" "UID:walk@example.org"
+                                               "SUMMARY:Water plants")
+                                             lines '("END:VTODO" "END:VCALENDAR"))))
+               (dotimes (i 2) (setf text (cs-synced server text)))
+               (cs-synced server (cs-replaced text "TODO Water" "DONE Water"))
+               (cs-walk server)))))
+    (cs-says (done-once "DTSTART;TZID=Europe/Stockholm:20261109T090000" "DUE;TZID=Europe/Stockholm:20261109T100000"
+                        "RRULE:FREQ=WEEKLY;COUNT=3" "EXDATE:20261116T080000Z")
+             "DTSTART;TZID=Europe/Stockholm:20261123T090000" "DUE;TZID=Europe/Stockholm:20261123T100000"
+             "RRULE:FREQ=WEEKLY;COUNT=1" "STATUS:NEEDS-ACTION")
+    (cs-says (done-once "DUE;VALUE=DATE:20261110" "RRULE:FREQ=WEEKLY;X-RECOUNT=7;COUNT=3")
+             "DUE;VALUE=DATE:20261117" "RRULE:FREQ=WEEKLY;X-RECOUNT=7;COUNT=2")
+    ;; two rules: left done, its dates where they were
+    (let ((walk (done-once "DUE;VALUE=DATE:20261110" "RRULE:FREQ=WEEKLY" "RRULE:FREQ=MONTHLY;BYMONTHDAY=10")))
+      (cs-says walk "DUE;VALUE=DATE:20261110" "STATUS:COMPLETED")
+      (false (search "NEEDS-ACTION" walk)))))
+
+(define-test (caldav written-out-copy-sent-as-new)
+  ;; an entry of times written out, copied without its UID: sent as a new event of its times and its rule, which
+  ;; read back gives those times
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Pay rent"
+                                    "DTSTART;TZID=Europe/Stockholm:20261130T090000"
+                                    "DTEND;TZID=Europe/Stockholm:20261130T100000"
+                                    "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (true (search ":RRULE:" text) "~a" text)
+      (let* ((at (search "** " text)) (entry (subseq text at)))
+        (setf text (cs-synced server
+                              (concatenate 'string text
+                                           (cs-replaced entry "Pay rent" "Pay the loan" ":UID: [^\\n]*\\n" "")))))
+      (is = 2 (hash-table-count (cs-server-events server)) "~a" text)
+      (let ((sent (loop for (nil . e) being the hash-values of (cs-server-events server)
+                        when (search "SUMMARY:Pay the loan" e) return e)))
+        (true sent)
+        (cs-says (or sent "") "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1")
+        (is equal (cs-stamps (subseq text (search "** Pay the loan" text))) (cs-read-back (or sent ""))))
+      (is = 2 (cs-count-lines "^:UID: " text) "~a" text)
+      (is string= text (cs-synced server text)))))
+
+(define-test (caldav repeating-task-done-moves-on)
+  ;; done here, a repeating task moves on to its next time, the times left out passed over, on both sides
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0" "BEGIN:VTODO" "UID:walk@example.org"
+                                    "SUMMARY:Water plants" "DTSTART;VALUE=DATE:20261109" "DUE;VALUE=DATE:20261110"
+                                    "RRULE:FREQ=WEEKLY;COUNT=5" "EXDATE;VALUE=DATE:20261116" "END:VTODO"
+                                    "END:VCALENDAR"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (cs-puts server)
+      (setf text (cs-synced server (cs-replaced text
+                                                "TODO Water plants\\n"
+                                                (format nil "DONE Water plants~%CLOSED: [2026-11-10 Tue 10:00] ")
+                                                ":END:\\n"
+                                                (format nil ":END:~%:LOGBOOK:~%- State \"DONE\"       from ~
+                                                             \"TODO\"       [2026-11-10 Tue 10:00]~%:END:~%"))))
+      (is = 1 (cs-puts server))
+      (false (search "CLOSED" text) "~a" text)
+      (true (search "- State \"DONE\"" text) "~a" text)
+      (cs-says (cs-walk server) "DTSTART;VALUE=DATE:20261123" "DUE;VALUE=DATE:20261124" "STATUS:NEEDS-ACTION"
+               "RRULE:FREQ=WEEKLY;COUNT=3" "EXDATE;VALUE=DATE:20261116")
+      (false (search "COMPLETED" (cs-walk server)))
+      (true (search "** TODO Water plants" text) "~a" text)
+      (true (search "DEADLINE: <2026-11-24 Tue>" text) "~a" text)
+      (true (search "SCHEDULED: <2026-11-23 Mon>" text) "~a" text)
+      (dotimes (i 2) (is string= text (cs-synced server text)))
+      (is = 0 (cs-puts server))
+      ;; its last time done: done for good
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-ical-lines "BEGIN:VCALENDAR" "VERSION:2.0" "BEGIN:VTODO" "UID:walk@example.org"
+                                    "SUMMARY:Water plants" "DUE;VALUE=DATE:20261124" "RRULE:FREQ=WEEKLY;COUNT=1"
+                                    "END:VTODO" "END:VCALENDAR"))
+      (setf text (cs-synced server text))
+      (cs-puts server)
+      (setf text (cs-synced server (cs-replaced text "TODO Water" "DONE Water")))
+      (cs-says (cs-walk server) "DUE;VALUE=DATE:20261124" "STATUS:COMPLETED")
+      (true (search "** DONE Water plants" text) "~a" text))))
+
+(define-test (caldav renewed-times-alone-change)
+  ;; times written out again: your keyword, priority, deadline, note and own timestamp stay, and so does an edit
+  ;; made while the sync ran; an entry deleted meanwhile stays deleted
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "RRULE:FREQ=DAILY"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (setf text (cs-replaced text "\\*\\* Night shift\\n" (format nil "** TODO [#A] Night shift~%DEADLINE: <2026-11-01 Sun>~%")
+                              "\\n\\z" (format nil "~%<2026-11-07 Sat 12:00>~%Bring a torch.~%")))
+      (setf text (cs-synced server text))
+      (is = 0 (cs-puts server))
+      (multiple-value-bind (kept pass)
+          (cs-synced server text :days 300 :edit (lambda (text) (cs-replaced text "torch" "lamp")))
+        (is string= "" (cs-synced server text :days 300 :edit (constantly "")))
+        (is string= "2029-01-04" (first (last (sort (cs-days-of kept) #'string<))))
+        (true (search (format nil "** TODO [#A] Night shift~%DEADLINE: <2026-11-01 Sun>~%:PROPERTIES:") kept)
+              "~a" (subseq kept 0 400))
+        (is = 1 (cs-count-lines "^<2026-11-07 Sat 12:00>$" kept))
+        (true (search "Bring a lamp." kept))
+        (false (search ":conflict:" kept))
+        (is = 501 (length (cs-days-of kept)))
+        (is equal '() (caldav::calendar-pass-failed pass))
+        (is string= "" (caldav::merged-text "" (list pass)))
+        (cs-synced server kept :days 300)
+        (is = 0 (cs-puts server))))))
+
+(define-test (caldav marks-of-yours-on-an-event)
+  ;; a keyword, a priority, a deadline and, beside times written out, a timestamp put on an event: kept when it
+  ;; changes on the server, and the entry kept when it is deleted there; nothing of them is sent
+  (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+    (cs-puts server)
+    (setf text (cs-sync server (cs-replaced text "\\*\\* Walk\\n"
+                                            (format nil "** TODO [#A] Walk~%DEADLINE: <2026-11-01 Sun>~%"))))
+    (is = 0 (cs-puts server))
+    (cs-server-put server "/kiwi/home/walk.ics"
+                   (cs-event-text "UID:walk@example.org" "SUMMARY:Long walk" "DTSTART;VALUE=DATE:20261110"))
+    (setf text (cs-sync server text))
+    (true (search (format nil "** TODO [#A] Long walk~%DEADLINE: <2026-11-01 Sun>~%:PROPERTIES:") text) "~a" text)
+    (true (search "<2026-11-10 Tue>" text))
+    (false (search "<2026-11-09 Mon>" text))
+    (false (search ":conflict:" text))
+    (cs-server-delete server "/kiwi/home/walk.ics")
+    (true (search "** TODO [#A] Long walk :removed:" (cs-sync server text))))
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text ""))
+      (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "RRULE:FREQ=DAILY"))
+      (dotimes (i 2) (setf text (cs-sync server text)))
+      (setf text (cs-sync server (concatenate 'string text (format nil "<2026-11-07 Sat 12:00>~%"))))
+      (cs-server-put server "/kiwi/home/walk.ics" (cs-nightly "LOCATION:Harbour" "RRULE:FREQ=DAILY"))
+      (setf text (cs-sync server text))
+      (true (search "Harbour" text))
+      (is = 1 (cs-count-lines "^<2026-11-07 Sat 12:00>$" text))
+      (false (search ":conflict:" text)))))
+
+(define-test (caldav new-entry-found-again)
+  ;; new entries edited while the sync that sent them ran: each event's UID goes into its own entry, found by its
+  ;; text or its title and times as they were, or into none, the event fetched as new
+  (flet ((file (&rest entries)
+           (format nil "* Home~%:PROPERTIES:~%:CALENDAR: https://cal.example.org/kiwi/home/~%:END:~%~{** ~a~%~}" entries))
+         (held (server)
+           (sort (loop for (nil . text) being the hash-values of (cs-server-events server)
+                       collect (aref (nth-value 1 (cl-ppcre:scan-to-strings "SUMMARY:([^\\r\\n]*)" text)) 0))
+                 #'string<)))
+    (loop for (before after events) in
+          '((("Dentist~%<2026-11-09 Mon>") ("Party~%<2026-11-20 Fri>") ("Dentist" "Party"))
+            (("Wal~%<2026-11-09 Mon>" "Swim~%<2026-11-10 Tue>")
+             ("Walk~%<2026-11-09 Mon>" "Swim~%<2026-11-10 Tue>" "Extra~%<2026-11-11 Wed>")
+             ("Extra" "Swim" "Wal" "Walk"))
+            (("Dentist~%<2026-11-09 Mon>" "Never~%<2026-11-09 Mon>~%<2026-11-10 Tue +1w>")
+             ("Never~%<2026-11-09 Mon>~%<2026-11-10 Tue +1w>") ("Dentist"))
+            ;; one deleted while it was sent is not another of the same day: it is fetched again
+            (("Dentist~%<2026-11-09 Mon>") ("Lunch~%<2026-11-09 Mon>") ("Dentist" "Lunch"))
+            ;; nor one whose title begins alike
+            (("Call Anna~%<2026-11-09 Mon 10:00>") ("Call Bob~%<2026-11-09 Mon 10:00>") ("Call Anna" "Call Bob")))
+          do (with-cs-state ()
+               (let* ((server (make-cs-server))
+                      (before (apply #'file (mapcar (lambda (e) (format nil e)) before)))
+                      (after (apply #'file (mapcar (lambda (e) (format nil e)) after)))
+                      (text (cs-synced server before :edit (constantly after))))
+                 (dotimes (i 2) (setf text (cs-synced server text)))
+                 (is equal events (held server) "~a" text)
+                 (dolist (title events) (true (search (format nil "** ~a~%" title) text) "~a" text))
+                 (is string= text (cs-synced server text)))))))
+
+(define-test (caldav which-of-two-is-the-event)
+  ;; two entries of one UID, the copy above: the event's is the one unchanged, else of its title
+  (with-cs-entry (server text "SUMMARY:Walk" "ORGANIZER:mailto:kim@example.org" "DTSTART;VALUE=DATE:20261109")
+    (let* ((at (search "** " text)) (entry (subseq text at)))
+      (flet ((above (copy) (concatenate 'string (subseq text 0 at) copy entry)))
+        (cs-puts server)
+        (let ((other (above (cs-replaced entry "Walk" "Two" "Mon" "Mon 10:00"))))
+          (is string= other (cs-sync server other))
+          (is string= (cs-replaced other "Walk" "Walk far") (cs-sync server (cs-replaced other "Walk" "Walk far")))
+          (true (search "SUMMARY:Walk far" (cs-walk server)))
+          (cs-sync server other))
+        ;; a cancelled copy deletes nothing while the other stands
+        (cs-sync server (above (cs-replaced entry "Walk" "CANCELLED Walk")))
+        (true (cs-walk server))
+        (true (search "ORGANIZER" (cs-walk server)))
+        ;; deleted on the server: neither brings it back
+        (let ((both (cs-sync server (above (cs-replaced entry "Walk" "Two")))))
+          (cs-server-delete server "/kiwi/home/walk.ics")
+          (dotimes (i 2) (setf both (cs-sync server both)))
+          (false (cs-walk server))
+          (true (search "** Two :removed:" both) "~a" both))))))
+
+(define-test (caldav tags-of-an-older-caldav)
+  ;; an entry an older caldav tagged for a category of its event named as a mark: said, with what to do, and the
+  ;; event is neither cancelled nor left unsynced without a word
+  (with-cs-entry (server text "SUMMARY:Walk" "STATUS:CONFIRMED" "CATEGORIES:work,cancelled,conflict"
+                              "DTSTART;VALUE=DATE:20261109")
+    (cs-puts server)
+    (multiple-value-bind (now pass) (cs-synced server (cs-replaced text "Walk[^\\n]*" "Walk far :work:cancelled:"))
+      (is = 1 (cs-puts server))
+      (cs-says (cs-walk server) "SUMMARY:Walk far" "STATUS:CONFIRMED" "CATEGORIES:work,cancelled,conflict")
+      (is = 1 (count-if (lambda (f) (search "Walk far is tagged cancelled for a category of its event" f))
+                        (caldav::calendar-pass-failed pass)))
+      (true (null (caldav::calendar-pass-failed (nth-value 1 (cs-synced server now)))))
+      (let ((aside (cs-replaced now "cancelled:" "conflict:" "far" "farther")))
+        (multiple-value-bind (after pass) (cs-synced server aside)
+          (is string= aside after)
+          (is = 0 (cs-puts server))
+          (true (find-if (lambda (f) (search "Walk farther is not synced, as it is tagged conflict" f))
+                         (caldav::calendar-pass-failed pass)))))))
+  ;; the tag cancels an event that has no such category
+  (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+    (cs-sync server (cs-replaced text "Walk" "Walk :cancelled:"))
+    (cs-says (cs-walk server) "STATUS:CANCELLED")))
+
+(define-test (caldav cancelling-taken-back-meanwhile)
+  ;; CANCELLED taken back while the sync deletes the event: the entry is sent again as a new event
+  (with-cs-entry (server text "SUMMARY:Walk" "DTSTART;VALUE=DATE:20261109")
+    (let ((after (cs-synced server (cs-replaced text "Walk" "CANCELLED Walk") :edit (constantly text))))
+      (is = 0 (hash-table-count (cs-server-events server)))
+      (false (search ":removed:" after))
+      (setf after (cs-synced server after))
+      (is = 1 (hash-table-count (cs-server-events server)))
+      (is = 1 (cs-count-lines "^:UID:" after))
+      ;; under a UID of its own: the deleted event's is not used again
+      (false (search "walk@example.org" after) "~a" after)
+      (false (loop for (nil . e) being the hash-values of (cs-server-events server)
+                   thereis (search "UID:walk@example.org" e))))))
+
+(define-test (caldav entry-read-in-its-own-zone)
+  ;; the system's zone changed after an entry was written: its times are still those of the zone it was written in
+  (with-cs-state ()
+    (let ((server (make-cs-server)) (text "") (tokyo (tuatara:time-zone-named "Asia/Tokyo")))
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk"
+                                    "DTSTART;TZID=Europe/Stockholm:20261109T090000"
+                                    "DTEND;TZID=Europe/Stockholm:20261109T100000"))
+      (dotimes (i 2) (setf text (cs-synced server text)))
+      (cs-puts server)
+      (dotimes (i 2) (is string= text (cs-synced server text :zone tokyo)))
+      (is = 0 (cs-puts server))
+      (dolist (title '("Walk far" "Walk farther"))
+        (setf text (cs-synced server (cs-replaced text "\\*\\* [^\\n]*" (format nil "** ~a" title)) :zone tokyo))
+        (cs-says (cs-walk server) (format nil "SUMMARY:~a" title) "DTSTART;TZID=Europe/Stockholm:20261109T090000"))
+      ;; changed on the server, it is written on the clock of today's zone, and read on it
+      (cs-server-put server "/kiwi/home/walk.ics"
+                     (cs-event-text "UID:walk@example.org" "SUMMARY:Walk"
+                                    "DTSTART;TZID=Europe/Stockholm:20261110T090000"
+                                    "DTEND;TZID=Europe/Stockholm:20261110T100000"))
+      (setf text (cs-synced server text :zone tokyo))
+      (true (search "<2026-11-10 Tue 17:00-18:00>" text) "~a" text)
+      (cs-synced server (cs-replaced text "17:00-18:00" "18:00-19:00") :zone tokyo)
+      (cs-says (cs-walk server) "DTSTART;TZID=Asia/Tokyo:20261110T180000"))))
+
+;;; The sync under random changes. Both sides change at random, the calendars' file here and the stand-in server
+;;; there, some while a sync runs, and some answers of the server fail; a plain model keeps every word written.
+;;; FUZZ_SEED=N FUZZ_ROUNDS=1 tools/test.sh runs round N again, FUZZ_ROUNDS=2000 a long run; FUZZ_SHOW=1 shows
+;;; the file and the server after each sync.
+
+(defun cs-environment (name)
+  "The text of the environment variable NAME, or NIL when it is not set or empty."
+  (let ((text (uiop:getenv name))) (and text (plusp (length text)) text)))
+
+(defun cs-environment-number (name default)
+  "The number the environment variable NAME holds, or DEFAULT."
+  (let ((text (cs-environment name))) (if text (parse-integer text) default)))
+
+(defparameter *cs-random-rounds* 120
+  "How many rounds of random changes the normal suite runs.")
+
+(defparameter *cs-random-kept* '(9 28 36 86 326 1158 1295)
+  "The seeds of rounds that failed once, run each time.")
+
+(defstruct cs-known
+  "What the model knows of one event: NUMBER, its KIND (:SINGLE, :ALLDAY, :WEEKLY, :MONTHLY, :TASK), its UID once
+it has one, whether you deleted it here (GONE-HERE) or it was deleted there (GONE-THERE), whether you cancelled it,
+gave it a priority (MARKED) or a keyword (KEYWORD); WRITTEN, the words written here, the latest first, each (FIELD
+HERE THERE) as the file and the server say it; OWN, your own lines; ALARMS; DESCRIBED, the description last written
+there; HERE and THERE, whether it was edited on that side; UNSEEN, whether edited there since the last sync that
+ended whole; AFTER-GONE, whether edited there since you deleted it or unseen then; COPIED, whether you copied
+it with its UID (:WHOLE when with all its lines); DELETED-UID, the UID of its event a sync deleted as you
+cancelled it, and UNCANCELLED, whether you took a cancel back."
+  number kind uid gone-here gone-there cancelled marked keyword written own alarms described here there unseen
+  after-gone copied deleted-uid uncancelled)
+
+(defstruct cs-world
+  "One round: the SERVER, the TEXT of the calendars' file, the events KNOWN, the NUMBER of words made so far, the
+DAYS gone by, the text of the file each sync read (SEEN), every text the server was sent (SENT), the STEPS done
+and the FAULTS found, the latest first, whether the server lists every event (LISTS), the COPIES of entries made
+with their UID, each the word that marks it, and their titles (COPY-TITLES), and the DIRECTORY the calendar's
+state is kept in."
+  (server (make-cs-server)) (text "") (known '()) (number 0) (days 0) (seen '()) (sent '()) (steps '()) (faults '())
+  lists (copies '()) (copy-titles '()) directory)
+
+(defun cs-step (world control &rest arguments)
+  "Note a step of WORLD's round."
+  (push (apply #'format nil control arguments) (cs-world-steps world)))
+
+(defun cs-fault (world control &rest arguments)
+  "Note a fault found in WORLD."
+  (pushnew (apply #'format nil control arguments) (cs-world-faults world) :test #'string=))
+
+(defun cs-word (world letter)
+  "A word beginning with LETTER that is nowhere else in WORLD."
+  (format nil "~a~dq" letter (incf (cs-world-number world))))
+
+(defun cs-pick (list)
+  "One of LIST at random, or NIL."
+  (and list (nth (random (length list)) list)))
+
+(defun cs-slot (world)
+  "A start no other event of WORLD has: as the file says it, and as the server does."
+  (let ((n (incf (cs-world-number world))))
+    (multiple-value-bind (days minute) (floor (* n 7) 60)
+      (multiple-value-bind (year month day) (tuatara:day-date (+ (tuatara:day-number 2026 11 2) (mod (* 3 days) 25)))
+        (let ((hour (+ 8 (mod days 10))))
+          (values (format nil "~a ~2,'0d:~2,'0d-~2,'0d:~2,'0d"
+                          (subseq (tuatara:org-day-timestamp-text (tuatara:day-number year month day)) 1 15)
+                          hour minute (1+ hour) minute)
+                  (format nil "~4,'0d~2,'0d~2,'0dT~2,'0d~2,'0d00" year month day hour minute)))))))
+
+(defun cs-later (start)
+  "An hour after START, as the server says a time."
+  (format nil "~a~2,'0d~a" (subseq start 0 9) (1+ (parse-integer start :start 9 :end 11)) (subseq start 11)))
+
+;;; The entries of the file as text
+
+(defun cs-chunks (text)
+  "TEXT, the calendars' file, in its parts: what is before its first entry, then each entry."
+  (let ((starts (append (let ((at '())) (cl-ppcre:do-matches (s e "(?m)^\\*\\* " text (nreverse at)) (push s at)))
+                        (list (length text)))))
+    (cons (subseq text 0 (first starts))
+          (loop for (a b) on starts while b collect (subseq text a b)))))
+
+(defun cs-aside-p (chunk)
+  "True when CHUNK, an entry, is tagged as one the sync leaves alone."
+  (cl-ppcre:scan "\\A[^\\n]*:(?:conflict|removed):" chunk))
+
+(defun cs-chunk-of-p (chunk known)
+  "True when CHUNK is an entry of the event KNOWN."
+  (or (search (format nil "- own-~d:" (cs-known-number known)) chunk)
+      (and (cs-known-uid known) (search (format nil ":UID: ~a~%" (cs-known-uid known)) chunk))))
+
+(defun cs-live-p (chunk known)
+  "True when CHUNK, an entry, is a synced one of KNOWN: not tagged aside, nor a copy of yours."
+  (and (not (cs-aside-p chunk)) (not (search "- copy-" chunk)) (cs-chunk-of-p chunk known)))
+
+(defun cs-live (text known)
+  "The entries of KNOWN in TEXT that are synced (CS-LIVE-P)."
+  (remove-if-not (lambda (chunk) (cs-live-p chunk known)) (rest (cs-chunks text))))
+
+(defun cs-with-chunk (text known change)
+  "TEXT with the first synced entry of KNOWN changed by CHANGE, a function of it giving its new text."
+  (let* ((chunks (cs-chunks text))
+         (chunk (find-if (lambda (c) (cs-live-p c known)) (rest chunks))))
+    (format nil "~{~a~}" (mapcar (lambda (c) (if (eq c chunk) (funcall change c) c)) chunks))))
+
+(defun cs-event-of (world known)
+  "The event of KNOWN on WORLD's server: its path, and its text; NIL when it is not there."
+  (when (cs-known-uid known)
+    (loop for path being the hash-keys of (cs-server-events (cs-world-server world)) using (hash-value (nil . text))
+          when (search (format nil "UID:~a~c" (cs-known-uid known) #\Return) text)
+            do (return (values path text)))))
+
+(defun cs-field (text regex)
+  "The first group of REGEX in TEXT, or NIL."
+  (let ((found (nth-value 1 (cl-ppcre:scan-to-strings regex text)))) (and found (aref found 0))))
+
+;;; Changes here
+
+(defun cs-write (known field here there)
+  "Note that FIELD of KNOWN was written here, HERE in the file and THERE for the server."
+  (setf (cs-known-here known) t
+        (cs-known-written known) (cons (list field here there)
+                                       (remove field (cs-known-written known) :key #'first :test #'equal))))
+
+(defun cs-new-here (world text)
+  "TEXT with a new entry, an event's or a task's."
+  (let* ((title (cs-word world "T")) (kind (cs-pick '(:single :single :allday :task))) (task (eq kind :task))
+         (known (make-cs-known :number (incf (cs-world-number world)) :kind kind))
+         (own (cs-word world "own")))
+    (multiple-value-bind (here there) (cs-slot world)
+      (when (eq kind :allday) (setf here (subseq here 0 14) there (subseq there 0 8)))
+      (push known (cs-world-known world))
+      (cs-write known :title title title)
+      (cs-write known :start (subseq here 0 (min 20 (length here))) there)
+      (push own (cs-known-own known))
+      (cs-step world "here: new ~(~a~) ~d, ~a at ~a" (cs-known-kind known) (cs-known-number known) title here)
+      (concatenate 'string
+                   (if (search ":CALENDAR:" text)
+                       text
+                       (format nil "* Home~%:PROPERTIES:~%:CALENDAR: https://cal.example.org/kiwi/home/~%:END:~%"))
+                   (if task
+                       (format nil "** TODO ~a~%DEADLINE: <~a>~%- own-~d: ~a~%" title (subseq here 0 20)
+                               (cs-known-number known) own)
+                       (format nil "** ~a~%<~a>~%- own-~d: ~a~%" title here (cs-known-number known) own))))))
+
+(defvar *cs-meanwhile* nil
+  "True while a change is made as a sync runs.")
+
+(defvar *cs-focus* nil
+  "What a random round makes more of, or NIL: :RENEWAL, events whose times are written out, long waits and
+deletions while a sync writes them again; :COPIES, copies with their UID and their entries retitled; :CANCELS,
+events whose times are written out, cancels and cancels taken back while a sync runs.")
+
+(defun cs-change-here (world text known)
+  "TEXT with the entry of KNOWN changed at random."
+  (let* ((chunk (first (cs-live text known))) (drawer (search ":PROPERTIES:" chunk)) (kind (cs-known-kind known))
+         (n (cs-known-number known)))
+    (flet ((change (regex new) (cs-with-chunk text known (lambda (c) (cl-ppcre:regex-replace regex c new)))))
+      ;; a copy with its UID is left alone, and so is its entry but for words: the copy is the event's when that is
+      ;; cancelled or deleted
+      (ecase (cs-pick `(:title :title :own :own :start :mark
+                               ,@(and (not (cs-known-copied known)) (not (cs-known-uncancelled known))
+                                      ;; a sync is often hit by a deletion while it runs
+                                      (if *cs-meanwhile*
+                                          '(:delete :delete :delete :delete :delete :cancel)
+                                          '(:delete :cancel)))
+                               ,@(and (eq *cs-focus* :cancels) (not (cs-known-copied known))
+                                      (not (cs-known-uncancelled known)) '(:cancel :cancel :cancel :cancel))
+                               ,@(and drawer '(:place :place :copy))
+                               ,@(and drawer (eq *cs-focus* :copies) '(:copy :copy :copy))
+                               ,@(and (eq *cs-focus* :copies) (cs-known-copied known) '(:title :title :title :title))
+                               ,@(and (eq kind :weekly) '(:occurrence :occurrence))
+                               ,@(and (not (eq kind :task)) '(:keyword))))
+        (:title (let ((title (cs-word world "T")))
+                  (cs-write known :title title title)
+                  (cs-step world "here: ~d titled ~a" n title)
+                  (change "T\\d+q" title)))
+        (:own (let ((own (cs-word world "own")))
+                (push own (cs-known-own known))
+                (cs-step world "here: ~d given the line ~a" n own)
+                (cs-with-chunk text known (lambda (c) (format nil "~a- own-~d: ~a~%" c n own)))))
+        (:start (multiple-value-bind (here there) (cs-slot world)
+                  (case kind
+                    ((:single :task)
+                     (cs-write known :start (subseq here 0 20) there)
+                     (cs-step world "here: ~d moved to ~a" n here)
+                     (change "<2026[^>]*>" (format nil "<~a>" (if (eq kind :task) (subseq here 0 20) here))))
+                    (:allday
+                     (when (search (format nil "<~a>" (subseq here 0 14)) chunk) (return-from cs-change-here text))
+                     (cs-write known :start (subseq here 0 14) (subseq there 0 8))
+                     (cs-step world "here: ~d moved to ~a" n (subseq here 0 14))
+                     (change "<2026[^>]*>" (format nil "<~a>" (subseq here 0 14))))
+                    (t text))))
+        (:keyword (setf (cs-known-keyword known) t)
+         (cs-step world "here: ~d given a keyword" n)
+         (if (cl-ppcre:scan "\\A\\*\\* (?:TODO|DONE|CANCELLED) " chunk) text (change "\\A\\*\\* " "** TODO ")))
+        (:copy (let ((word (cs-word world "copy")) (uid (cs-field chunk ":UID: (\\S+)")))
+                 (if (null uid)
+                     text
+                     (progn
+                       (push word (cs-world-copies world))
+                       (setf (cs-known-copied known) (if (eq *cs-focus* :copies) :whole t))
+                       (cs-step world "here: ~d copied with its UID, ~a" n word)
+                       (let ((title (cs-word world "T"))
+                             ;; the entry retitled too, so that neither is as the event was
+                             (retitled (and (eq *cs-focus* :copies) (zerop (random 2)) (cs-word world "T"))))
+                         (push title (cs-world-copy-titles world))
+                         (when retitled
+                           (cs-write known :title retitled retitled)
+                           (cs-step world "here: ~d titled ~a" n retitled))
+                         ;; the copy has the entry's lines, or only its UID
+                         (cs-with-chunk text known
+                                        (lambda (c)
+                                          (format nil "~a~a- copy-~d: ~a~%"
+                                                  (if retitled (cl-ppcre:regex-replace "T\\d+q" c retitled) c)
+                                                  (if (eq *cs-focus* :copies)
+                                                      (cl-ppcre:regex-replace "T\\d+q" c title)
+                                                      (format nil "** ~a~%:PROPERTIES:~%:UID: ~a~%:END:~%" title uid))
+                                                  n word))))))))
+        (:place (let ((place (cs-word world "P")))
+                  (cs-write known :place place place)
+                  (cs-step world "here: ~d placed ~a" n place)
+                  (if (search ":LOCATION:" chunk)
+                      (change ":LOCATION: [^\\n]*" (format nil ":LOCATION: ~a" place))
+                      (change ":PROPERTIES:\\n" (format nil ":PROPERTIES:~%:LOCATION: ~a~%" place)))))
+        (:delete (setf (cs-known-gone-here known) t (cs-known-after-gone known) (cs-known-unseen known))
+         (cs-step world "here: ~d deleted" n)
+         (cs-with-chunk text known (constantly "")))
+        (:cancel (setf (cs-known-cancelled known) t (cs-known-here known) t (cs-known-keyword known) nil)
+         (cs-step world "here: ~d cancelled" n)
+         (change "\\A\\*\\* (?:TODO |DONE |CANCELLED )?" "** CANCELLED "))
+        (:mark (setf (cs-known-marked known) t)
+         (cs-step world "here: ~d given a priority" n)
+         (if (search "[#A]" chunk) text (change "\\A\\*\\* (TODO |DONE |CANCELLED )?" "** \\1[#A] ")))
+        (:occurrence
+         (let* ((start (cs-field chunk "<(2026-\\d\\d-\\d\\d)"))
+                (clock (cs-field chunk "<2026[^>]*? (\\d\\d:\\d\\d)-")))
+           (if (or (null start) (null clock))
+               text
+               (let* ((day (+ (tuatara:day-number 2026 (parse-integer start :start 5 :end 7)
+                                                  (parse-integer start :start 8))
+                              (* 7 (1+ (random 8)))))
+                      (time (+ (* 100 (parse-integer clock :end 2)) (parse-integer clock :start 3)))
+                      (note (tuatara:org-occurrence-note :cancelled (cons day time) nil (cs-now)))
+                      (stamp (cs-field note "for \\[([^\\]]*)\\]")))
+                 (multiple-value-bind (year month of-month) (tuatara:day-date day)
+                   (cs-write known (list :occurrence day) stamp
+                             (format nil "~4,'0d~2,'0d~2,'0dT~4,'0d00" year month of-month time)))
+                 (cs-step world "here: ~d cancelled on ~a" n stamp)
+                 (if (search ":LOGBOOK:" chunk)
+                     (change ":LOGBOOK:\\n" (format nil ":LOGBOOK:~%~a~%" note))
+                     (change ":END:\\n" (format nil ":END:~%:LOGBOOK:~%~a~%:END:~%" note)))))))))))
+
+(defun cs-edit-here (world text)
+  "TEXT, the calendars' file of WORLD, with one random change of yours: a new entry, a change of one, a cancel
+taken back, or, while a sync runs, often the deletion of an entry whose times are written out."
+  (let* ((live (remove-if-not (lambda (k) (cs-live text k)) (cs-world-known world)))
+         ;; one deleted here and written back as it changed there is left alone, and so is one copied whole, which
+         ;; stays the event's only while it says as much of it as its copy
+         (there (remove-if (lambda (k) (or (cs-known-cancelled k) (cs-known-gone-here k)
+                                           (eq (cs-known-copied k) :whole)))
+                           live))
+         ;; a cancel is taken back while the sync that deletes the event runs, once
+         (cancelled (and *cs-meanwhile*
+                         (remove-if-not (lambda (k)
+                                          (and (cs-known-cancelled k)
+                                               (not (cs-known-gone-here k)) (not (cs-known-gone-there k))
+                                               (uiop:string-prefix-p "** CANCELLED " (first (cs-live text k)))))
+                                        live)))
+         (monthly (and (eq *cs-focus* :cancels) (not *cs-meanwhile*)
+                       (find-if (lambda (k) (and (eq (cs-known-kind k) :monthly) (not (cs-known-copied k))
+                                                 (not (cs-known-uncancelled k))))
+                                there)))
+         (written (remove-if-not (lambda (k) (and (not (cs-known-copied k))
+                                                  (search ":WRITTEN-UNTIL:" (first (cs-live text k)))))
+                                 there)))
+    (cond ((and cancelled (or (eq *cs-focus* :cancels) (zerop (random 3))))
+           ;; wanted again: a line of yours keeps it known should it lose its UID
+           (let ((known (cs-pick cancelled)) (own (cs-word world "own")))
+             (setf (cs-known-cancelled known) nil (cs-known-here known) t (cs-known-uncancelled known) t)
+             (push own (cs-known-own known))
+             (cs-step world "here: ~d cancelled no more, given the line ~a" (cs-known-number known) own)
+             (cs-with-chunk text known
+                            (lambda (c)
+                              (format nil "~a- own-~d: ~a~%"
+                                      (cl-ppcre:regex-replace "\\A\\*\\* CANCELLED " c
+                                                              (if (eq (cs-known-kind known) :task) "** TODO " "** "))
+                                      (cs-known-number known) own)))))
+          ((and *cs-meanwhile* written (or (eq *cs-focus* :renewal) (zerop (random 2))))
+           (let ((known (cs-pick written)))
+             (setf (cs-known-gone-here known) t (cs-known-after-gone known) (cs-known-unseen known))
+             (cs-step world "here: ~d, its times written out, deleted" (cs-known-number known))
+             (cs-with-chunk text known (constantly ""))))
+          ;; an event of times written out cancelled, for a cancel to be taken back while the sync deletes it
+          (monthly
+           (let ((known monthly))
+             (setf (cs-known-cancelled known) t (cs-known-here known) t (cs-known-keyword known) nil)
+             (cs-step world "here: ~d cancelled" (cs-known-number known))
+             (cs-with-chunk text known
+                            (lambda (c) (cl-ppcre:regex-replace "\\A\\*\\* (?:TODO |DONE |CANCELLED )?" c
+                                                                "** CANCELLED ")))))
+          ((or (null there) (zerop (random 4))) (cs-new-here world text))
+          (t (cs-change-here world text (cs-pick there))))))
+
+;;; Changes there
+
+(defun cs-alarm (word)
+  "The lines of an alarm saying WORD."
+  (list "BEGIN:VALARM" "ACTION:DISPLAY" "TRIGGER:-PT15M" (format nil "DESCRIPTION:~a" word) "END:VALARM"))
+
+(defun cs-new-there (world)
+  "A new event on WORLD's server."
+  (let* ((n (incf (cs-world-number world)))
+         ;; times written out, by renewals and by cancels taken back
+         (kind (cs-pick (if (member *cs-focus* '(:renewal :cancels))
+                            '(:monthly :monthly :single)
+                            '(:single :allday :weekly :monthly :task))))
+         (known (make-cs-known :number n :kind kind :uid (format nil "u~d@example.org" n) :there t))
+         (start (nth-value 1 (cs-slot world))) (alarm (and (zerop (random 2)) (cs-word world "A")))
+         (title (cs-word world "T")))
+    (push known (cs-world-known world))
+    (when alarm (push alarm (cs-known-alarms known)))
+    (cs-step world "there: new ~(~a~) ~d, ~a at ~a~@[, alarm ~a~]" kind n title start alarm)
+    (cs-server-put (cs-world-server world) (format nil "/kiwi/home/u~d.ics" n)
+                   (apply #'cs-ical-lines
+                          `("BEGIN:VCALENDAR" "VERSION:2.0" ,(if (eq kind :task) "BEGIN:VTODO" "BEGIN:VEVENT")
+                            ,(format nil "UID:~a" (cs-known-uid known)) ,(format nil "SUMMARY:~a" title)
+                            ,@(case kind
+                                (:task (list (format nil "DUE;TZID=Europe/Stockholm:~a" start)))
+                                (:allday (list (format nil "DTSTART;VALUE=DATE:~a" (subseq start 0 8))))
+                                (t (list (format nil "DTSTART;TZID=Europe/Stockholm:~a" start)
+                                         (format nil "DTEND;TZID=Europe/Stockholm:~a" (cs-later start)))))
+                            ,@(case kind
+                                (:weekly '("RRULE:FREQ=WEEKLY"))
+                                ;; a time left out
+                                (:monthly (list "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"
+                                                (format nil "EXDATE;TZID=Europe/Stockholm:20270129~a"
+                                                        (subseq start 8)))))
+                            ,@(and alarm (cs-alarm alarm))
+                            ,(if (eq kind :task) "END:VTODO" "END:VEVENT")
+                            ;; often one of its times moved and made longer, written out as an added period
+                            ,@(and (eq kind :monthly) (or *cs-focus* (zerop (random 2)))
+                                   (let* ((clock (subseq start 8)) (moved (concatenate 'string "20261231" clock)))
+                                     (cs-step world "there: ~d, its time on 2026-12-31 moved" n)
+                                     `("BEGIN:VEVENT" ,(format nil "UID:~a" (cs-known-uid known))
+                                       ,(format nil "SUMMARY:~a" title)
+                                       ,(format nil "RECURRENCE-ID;TZID=Europe/Stockholm:~a" moved)
+                                       ,(format nil "DTSTART;TZID=Europe/Stockholm:~a" (cs-later moved))
+                                       ,(format nil "DTEND;TZID=Europe/Stockholm:~a"
+                                                (cs-later (cs-later (cs-later moved))))
+                                       "END:VEVENT")))
+                            "END:VCALENDAR")))))
+
+(defun cs-change-there (world known)
+  "Change the event of KNOWN on WORLD's server at random."
+  (multiple-value-bind (path text) (cs-event-of world known)
+    (let ((n (cs-known-number known)) (end (format nil "~c~%" #\Return)))
+      (flet ((change (regex new)
+               (setf (cs-known-there known) t (cs-known-unseen known) t (cs-known-after-gone known) t)
+               (cs-server-put (cs-world-server world) path (cl-ppcre:regex-replace regex text new))))
+        (ecase (cs-pick '(:title :place :words :start :alarm :delete))
+          (:title (let ((title (cs-word world "T")))
+                    (cs-step world "there: ~d titled ~a" n title)
+                    (change "SUMMARY:T\\d+q" (format nil "SUMMARY:~a" title))))
+          ((:place :words)
+           (let ((place (cs-word world "P")) (name (cs-pick '("LOCATION" "DESCRIPTION"))))
+             (cs-step world "there: ~d, ~a ~a" n name place)
+             (when (string= name "DESCRIPTION") (setf (cs-known-described known) place))
+             (if (search (format nil "~%~a:P" name) text)
+                 (change (format nil "~a:P\\d+q" name) (format nil "~a:~a" name place))
+                 (change "SUMMARY:" (format nil "~a:~a~aSUMMARY:" name place end)))))
+          (:start (let ((start (nth-value 1 (cs-slot world))))
+                    (when (member (cs-known-kind known) '(:single :allday :task))
+                      (cs-step world "there: ~d moved to ~a" n start)
+                      (case (cs-known-kind known)
+                        (:task (change "DUE[^:]*:\\S+" (format nil "DUE;TZID=Europe/Stockholm:~a" start)))
+                        (:allday (change "DTSTART[^:]*:\\S+" (format nil "DTSTART;VALUE=DATE:~a" (subseq start 0 8))))
+                        (t (change "DTSTART[^:]*:\\S+\\s+DTEND[^:]*:\\S+"
+                                   (format nil "DTSTART;TZID=Europe/Stockholm:~a~aDTEND;TZID=Europe/Stockholm:~a"
+                                           start end (cs-later start))))))))
+          (:alarm (let ((alarm (cs-word world "A")))
+                    (cs-step world "there: ~d, alarm ~a" n alarm)
+                    (push alarm (cs-known-alarms known))
+                    (change "END:(VEVENT|VTODO)"
+                            (format nil "~{~a~a~}END:\\1"
+                                    (loop for line in (cs-alarm alarm) collect line collect end)))))
+          (:delete (cs-step world "there: ~d deleted" n)
+           (setf (cs-known-gone-there known) t (cs-known-unseen known) t (cs-known-after-gone known) t)
+           (cs-server-delete (cs-world-server world) path)))))))
+
+(defun cs-edit-there (world)
+  "One random change on WORLD's server."
+  (let ((there (remove-if-not (lambda (k) (cs-event-of world k)) (cs-world-known world))))
+    (if (or (null there) (zerop (random 4))) (cs-new-there world) (cs-change-there world (cs-pick there)))))
+
+;;; The server's answers, and what it is sent
+
+(defun cs-words-of (text)
+  "The words of the model TEXT, an event's, holds."
+  (let ((words '()))
+    (cl-ppcre:do-matches-as-strings (word "\\b[TPA]\\d+q" text (remove-duplicates words :test #'string=))
+      (push word words))))
+
+(defun cs-watched (world)
+  "A transport to WORLD's server that checks what it is sent: no word is taken out of an event that the file did not
+hold when the sync read it, no alarm at all, and no event is deleted that you did not cancel."
+  (let* ((server (cs-world-server world)) (inner (cs-transport server)))
+    (lambda (method url &rest rest)
+      (let* ((path (caldav::url-path url)) (before (cdr (gethash path (cs-server-events server))))
+             (known (and before (find-if (lambda (k) (equal path (cs-event-of world k))) (cs-world-known world)))))
+        (multiple-value-prog1 (apply inner method url rest)
+          (let ((after (cdr (gethash path (cs-server-events server)))))
+            (when (and (string= method "PUT") (not (equal before after)))
+              (push after (cs-world-sent world))
+              (when (cl-ppcre:scan "own\\d+q" after) (cs-fault world "a line of yours was sent: ~a" after))
+              (dolist (word (set-difference (cs-words-of before) (cs-words-of after) :test #'string=))
+                (cond ((char= (char word 0) #\A) (cs-fault world "the alarm ~a was lost" word))
+                      ((notany (lambda (text) (search word text)) (cs-world-seen world))
+                       (cs-fault world "~a, written there, was overwritten unseen" word)))))
+            (when (and (string= method "DELETE") before (null after))
+              (if (and known (cs-known-cancelled known))
+                  ;; what the event alone held goes with it
+                  (setf (cs-known-deleted-uid known) (cs-known-uid known)
+                        (cs-known-alarms known) '() (cs-known-described known) nil)
+                  (cs-fault world "an event nobody cancelled was deleted on the server: ~a" before)))))))))
+
+(defun cs-failing (world how transport)
+  "TRANSPORT of WORLD failing in the way HOW: answers in parts, an event missing from one, failing inside it, its tag
+failing, an answer cut short, or what is sent refused; NIL for not at all."
+  (let ((server (cs-world-server world)) (at (random 1000)))
+    (labels ((kind (method body)
+               (cond ((null body) nil)
+                     ((string= method "PUT") :put)
+                     ((search "sync-collection" body) :changes)
+                     ((search "multiget" body) :get)
+                     ((search "<d:getetag/><d:resourcetype/></d:prop></d:propfind>" body) :list)))
+             (one-response (text change)
+               ;; TEXT with one of the responses for an event changed
+               (let ((places '()))
+                 (cl-ppcre:do-matches (s e "(?s)<d:response><d:href>[^<]*\\.ics</d:href>.*?</d:response>" text)
+                   (push (cons s e) places))
+                 (if (null places)
+                     text
+                     (destructuring-bind (s . e) (nth (mod at (length places)) places)
+                       (concatenate 'string (subseq text 0 s) (funcall change (subseq text s e)) (subseq text e)))))))
+      (lambda (method url &rest rest &key body &allow-other-keys)
+        (let ((kind (kind method body)))
+          (cond
+            ((and (eq kind :changes) (eq (cs-world-lists world) :refuses)) (values 403 '() ""))
+            ((and (eq how :refused) (eq kind :put)) (values 503 '() ""))
+            ((and (eq how :parts) (eq kind :changes) (not (cs-world-lists world)))
+             ;; the CS-IN-PARTS server has a tag of the calendar that never changes: its answer to this alone is taken
+             (apply (cs-in-parts server 2) method url rest))
+            (t (multiple-value-bind (status answered answer) (apply transport method url rest)
+                 (values status answered
+                         (case how
+                           (:missing (if (eq kind :get) (one-response answer (constantly "")) answer))
+                           (:inside (if (eq kind :get)
+                                        (one-response answer
+                                                      (lambda (r) (cl-ppcre:regex-replace "200 OK" r "503 Busy")))
+                                        answer))
+                           (:tag (if (member kind '(:changes :list))
+                                     (one-response answer (lambda (r) (cl-ppcre:regex-replace "200 OK" r "500 Oops")))
+                                     answer))
+                           (:cut (if (member kind '(:changes :list :get))
+                                     (subseq answer 0 (mod at (max 1 (- (length answer) 20))))
+                                     answer))
+                           (t answer)))))))))))
+
+;;; A round
+
+(defun cs-note-uids (world pass)
+  "Note the UID of each event made here, once its entry has one. An event PASS sent from an entry deleted or
+renamed meanwhile is fetched as new by the next sync: known as an event of its own, made there."
+  (dolist (k (cs-world-known world))
+    (unless (cs-known-uid k)
+      (dolist (chunk (cs-live (cs-world-text world) k))
+        (let ((uid (cs-field chunk ":UID: (\\S+)"))) (when uid (setf (cs-known-uid k) uid)))))
+    ;; a cancel taken back while its event was deleted, by the sync or there: the entry is sent as new, with a UID
+    ;; of its own
+    (when (and (cs-known-uid k) (null (cs-event-of world k)))
+      (dolist (chunk (cs-live (cs-world-text world) k))
+        (let ((uid (cs-field chunk ":UID: (\\S+)")))
+          (when (and uid (not (equal uid (cs-known-uid k)))) (setf (cs-known-uid k) uid))))))
+  ;; read by its name, so that the test runs on an older caldav too
+  (dolist (uid (and (fboundp 'caldav::calendar-pass-unclaimed) (funcall 'caldav::calendar-pass-unclaimed pass)))
+    (unless (find uid (cs-world-known world) :key #'cs-known-uid :test #'equal)
+      (let* ((known (make-cs-known :number (incf (cs-world-number world)) :uid uid :there t))
+             (event (nth-value 1 (cs-event-of world known))))
+        (when event
+          (let ((title (cs-field event "SUMMARY:(T\\d+q)")))
+            (setf (cs-known-kind known) (cond ((search "BEGIN:VTODO" event) :task)
+                                              ((search "RRULE:" event) :monthly)
+                                              (t :single)))
+            (cs-write known :title title title)
+            (setf (cs-known-here known) nil)
+            (cs-step world "unclaimed: ~a, made ~d" title (cs-known-number known))
+            (push known (cs-world-known world))))))))
+
+(defun cs-check-kept (world before after)
+  "Check that of the words BEFORE a sync's changes to the file, AFTER them every line of yours is there, and every
+word written here that the server was never sent."
+  (dolist (k (cs-world-known world))
+    (let ((n (cs-known-number k)))
+      (dolist (own (cs-known-own k))
+        (when (and (search own before) (not (search own after))) (cs-fault world "~d: your line ~a was lost" n own)))
+      ;; a word is written nowhere else; a time may be another entry's too: looked for in the entries of K alone,
+      ;; and in the copies a conflict made, which have no UID
+      (flet ((of-k (text)
+               (format nil "~{~a~}" (remove-if-not (lambda (c) (or (cs-chunk-of-p c k)
+                                                                   (cl-ppcre:scan "\\A[^\\n]*:conflict:" c)))
+                                                    (rest (cs-chunks text))))))
+        (let ((times-before (of-k before)) (times-after (of-k after)))
+          (loop for (field here there) in (cs-known-written k)
+                for (was is) = (if (member field '(:title :place)) (list before after) (list times-before times-after))
+                when (and (search here was) (not (search here is))
+                          (notany (lambda (sent) (search there sent)) (cs-world-sent world)))
+                  do (cs-fault world "~d: ~(~a~) ~a, written here and never sent, was lost" n field here)))))))
+
+(defun cs-round-sync (world &key how meanwhile)
+  "Sync WORLD's file, the server failing as HOW says (CS-FAILING), MEANWHILE a function of the text, the change made
+while the sync ran, or NIL; check what must hold after any sync."
+  (let* ((text (cs-world-text world))
+         (account '(:name "Home" :url "https://cal.example.org/" :user "kiwi" :password "p\"w"))
+         (caldav::*transport* (cs-failing world how (cs-watched world)))
+         (calendar (list :url "https://cal.example.org/kiwi/home/" :name "Home"))
+         (section (caldav::section-of (caldav::calendar-sections text (caldav::file-entries text))
+                                      (getf calendar :url)))
+         (pass (caldav::calendar-pass-for calendar account)))
+    (push text (cs-world-seen world))
+    (setf (cs-server-requests (cs-world-server world)) '())
+    (handler-case (caldav::sync-calendar account calendar section :zone (cs-zone) :pass pass
+                                                                  :now (+ (cs-now) (* 86400 (cs-world-days world))))
+      (caldav::caldav-error (e) (unless how (cs-fault world "a sync with nothing in its way failed: ~a" e))))
+    (when meanwhile (setf text (funcall meanwhile text)))
+    (setf (cs-world-directory world) (caldav::calendar-pass-directory pass))
+    (let ((new (cs-taken-in text (list pass))))
+      (setf (cs-world-text world) new)
+      (when (and (caldav::calendar-pass-whole pass) (null (caldav::calendar-pass-failed pass)))
+        (dolist (k (cs-world-known world)) (setf (cs-known-unseen k) nil)))
+      (push new (cs-world-seen world))
+      (when (cs-environment "FUZZ_SHOW")
+        (cs-step world "the file became:~%~a~%the server holds:~%~{~a~%~}failed: ~s" new
+                 (loop for (nil . text) being the hash-values of (cs-server-events (cs-world-server world))
+                       collect text)
+                 (caldav::calendar-pass-failed pass)))
+      (cs-note-uids world pass)
+      (dolist (note (caldav::calendar-pass-failed pass))
+        (let ((title (cs-field note "(T\\d+q) is not synced, as it has the UID")))
+          (when (and title (not (member title (cs-world-copy-titles world) :test #'string=)))
+            (cs-fault world "~a, not a copy, was left unsynced for a copy of its UID" title))))
+      (cs-check-kept world text new)
+      (values (equal text new) pass))))
+
+(defun cs-check-settled (world)
+  "Check WORLD's file against its server once all is quiet."
+  (let ((text (cs-world-text world)))
+    (dolist (k (cs-world-known world))
+      (let ((n (cs-known-number k)) (live (cs-live text k)) (event (nth-value 1 (cs-event-of world k))))
+        (when (rest live) (cs-fault world "~d: ~d entries of it are synced" n (length live)))
+        (when (and event (null live) (not (cs-known-gone-here k)))
+          (cs-fault world "~d: on the server, with no entry" n))
+        (when (and live (null event) (not (and (cs-known-cancelled k) (null (cs-known-uid k)))))
+          (cs-fault world "~d: an entry, and nothing on the server" n))
+        (when (and event (cs-known-gone-there k)) (cs-fault world "~d: deleted there, and back again" n))
+        (when (and (cs-known-deleted-uid k)
+                   (loop for (nil . text) being the hash-values of (cs-server-events (cs-world-server world))
+                         thereis (search (format nil "UID:~a~c" (cs-known-deleted-uid k) #\Return) text)))
+          (cs-fault world "~d: the event deleted as it was cancelled is back under its UID" n))
+        (when (and (null event) (not (cs-known-gone-there k)) (not (cs-known-cancelled k))
+                   (not (cs-known-deleted-uid k))
+                   (or (cs-known-uid k) (not (cs-known-gone-here k))))
+          (cs-fault world "~d: not on the server, and nobody deleted it there" n))
+        (when (and event (not (cs-known-gone-here k)))
+          (dolist (alarm (cs-known-alarms k))
+            (unless (search alarm event) (cs-fault world "~d: without its alarm ~a" n alarm))))
+        (when (and live (cs-known-marked k) (not (cs-known-gone-here k)) (not (search "[#A]" (first live))))
+          (cs-fault world "~d: without its priority" n))
+        (when (and live (cs-known-keyword k) (not (cs-known-gone-here k))
+                   (not (cl-ppcre:scan "\\A\\*\\* (?:TODO|DONE|CANCELLED) " (first live))))
+          (cs-fault world "~d: without its keyword" n))
+        (when (and live (cs-known-gone-here k) (not (cs-known-after-gone k)))
+          (cs-fault world "~d: deleted here, and written back though nothing changed there" n))
+        (when (and event (cs-known-described k) (not (search (cs-known-described k) event)))
+          (cs-fault world "~d: the description ~a is lost" n (cs-known-described k)))
+        (when (and live event)
+          (loop for (name here there) in `((:title "\\A\\*\\* (?:[A-Z]+ )?(?:\\[#A\\] )?(T\\d+q)" "SUMMARY:(T\\d+q)")
+                                           (:place ":LOCATION: (P\\d+q)" "LOCATION:(P\\d+q)")
+                                           (:words "(?m)^(P\\d+q)$" "DESCRIPTION:(P\\d+q)"))
+                do (unless (equal (cs-field (first live) here) (cs-field event there))
+                     (cs-fault world "~d: its ~(~a~) is not the same here and there" n name)))
+          (let ((day (cs-field event "(?s)BEGIN:V(?:EVENT|TODO).*?(?:DTSTART|DUE)[^:]*:(\\d{8}(?:T\\d{4})?)"))
+                (stamp (cs-field (first live) "<(2026[^>]*)>")))
+            ;; a time before the days kept is not written
+            (when (and stamp (member (cs-known-kind k) '(:single :allday :task))
+                       (not (equal day (let ((ts (tuatara:org-read-ts (format nil "<~a>" stamp))))
+                                         (multiple-value-bind (y m d)
+                                             (tuatara:day-date (tuatara:org-ts-get ts :day-number))
+                                           (format nil "~4,'0d~2,'0d~2,'0d~@[T~2,'0d~]~@[~2,'0d~]" y m d
+                                                   (tuatara:org-ts-get ts :hour) (tuatara:org-ts-get ts :minute)))))))
+              (cs-fault world "~d: at ~a here and ~a there" n stamp day)))
+          (loop for (field here there) in (cs-known-written k)
+                ;; the event's lines unfolded, as a long list of times is folded
+                when (and (consp field)
+                          (not (eq (and (search here (first live)) t)
+                                   (and (search there (cl-ppcre:regex-replace-all "\\r\\n[ \\t]" event "")) t))))
+                  do (cs-fault world "~d: its time ~a cancelled on one side alone" n here)))
+          ;; times written out are the event's times as read back, over the days written that a sync now writes
+          (when (and live event (search ":RRULE:" (first live)) (not (eq (cs-known-kind k) :task)))
+            (flet ((day (offset)
+                     (multiple-value-bind (y m d)
+                         (tuatara:day-date (+ (floor (cs-now) 86400) (cs-world-days world) offset))
+                       (format nil "<~4,'0d-~2,'0d-~2,'0d" y m d))))
+              (let* ((here (cs-stamps (first live)))
+                     (from (and here (if (string< (first here) (day -360)) (day -360) (first here))))
+                     (to (and here (if (string< (day 720) (car (last here))) (day 720) (car (last here))))))
+                (flet ((within (stamps) (remove-if (lambda (s) (or (string< s from) (string< to s))) stamps)))
+                  (unless (equal (within here) (within (cs-read-back event :days (cs-world-days world))))
+                    (cs-fault world "~d: its times written are not the event's read back" n))))))
+        ;; a copy only of what changed on both sides
+        (when (and (find-if (lambda (c) (and (cl-ppcre:scan "\\A[^\\n]*:conflict:" c) (cs-chunk-of-p c k)))
+                            (rest (cs-chunks text)))
+                   (not (and (cs-known-here k) (cs-known-there k))))
+          (cs-fault world "~d: a conflict, and it did not change on both sides" n))))
+    (dolist (word (cs-world-copies world))
+      (unless (search word text) (cs-fault world "the copy ~a is lost" word)))
+    (unless (= (hash-table-count (cs-server-events (cs-world-server world)))
+               (count-if (lambda (k) (cs-event-of world k)) (cs-world-known world)))
+      (cs-fault world "the server holds an event nobody made, or one twice"))))
+
+(defun cs-older-state (world)
+  "Write WORLD's calendar state as an older caldav did, which kept no zones."
+  (let* ((path (tuatara:path-join (cs-world-directory world) "state"))
+         (text (ignore-errors (uiop:read-file-string path))))
+    (when text
+      (cs-step world "the state as an older caldav kept it")
+      (with-open-file (out path :direction :output :if-exists :supersede)
+        (write-string (cl-ppcre:regex-replace-all "(?m)^(?:event-)?zone\\t[^\\n]*\\n" text "") out)))))
+
+(defun cs-random-round (seed)
+  "Run the round SEED: what it found wrong, and its steps in order."
+  (let* ((*random-state* (sb-ext:seed-random-state seed)) (world (make-cs-world))
+         (caldav::*times-looked-at* (make-hash-table :test 'equal))
+         (*cs-focus* (cs-pick '(nil nil :renewal :copies :cancels))))
+    (setf (cs-world-lists world) (cs-pick '(nil nil :empty :refuses))
+          (cs-server-empty-tokens (cs-world-server world)) (eq (cs-world-lists world) :empty))
+    (when *cs-focus* (cs-step world "more ~(~a~)" *cs-focus*))
+    (with-cs-state ()
+      (handler-case
+          (progn
+            (loop repeat (+ 3 (random 5))
+                  do (dotimes (i (+ (random 4) (if (eq *cs-focus* :cancels) 1 0)))
+                       (setf (cs-world-text world) (cs-edit-here world (cs-world-text world))))
+                     (dotimes (i (random 4)) (cs-edit-there world))
+                     (when (and (cs-world-directory world) (zerop (random 6))) (cs-older-state world))
+                     (let ((how (and (zerop (random 2)) (cs-pick '(:parts :missing :inside :tag :cut :refused))))
+                           (meanwhile (or (eq *cs-focus* :cancels) (zerop (random (if *cs-focus* 2 3))))))
+                       (cs-step world "sync on day ~d~@[, ~(~a~)~]~:[~;, and meanwhile~]"
+                                (cs-world-days world) how meanwhile)
+                       (cs-round-sync world :how how
+                                            :meanwhile (and meanwhile
+                                                            (lambda (text)
+                                                              (let ((*cs-meanwhile* t)) (cs-edit-here world text))))))
+                     (incf (cs-world-days world)
+                           (cs-pick (if (eq *cs-focus* :renewal) '(1 200 400 400) '(0 0 1 5 200 400)))))
+            (cs-step world "quiet syncs")
+            (loop repeat 4 until (cs-round-sync world))
+            (cs-check-settled world)
+            (unless (and (cs-round-sync world) (= 0 (cs-puts (cs-world-server world))))
+              (cs-fault world "a sync with nothing changed sends or writes something")))
+        (error (e) (cs-fault world "an error: ~a" e))))
+    (values (reverse (cs-world-faults world)) (reverse (cs-world-steps world)) (cs-world-text world))))
+
+(define-test (caldav random-changes-on-both-sides)
+  ;; nothing written on either side is lost, deleted unasked or there twice, whatever changes when, and whatever
+  ;; answer of the server fails (CS-RANDOM-ROUND)
+  (let* ((seed (cs-environment-number "FUZZ_SEED" 1)) (rounds (cs-environment-number "FUZZ_ROUNDS" *cs-random-rounds*))
+         (failed 0) (kinds (make-hash-table :test 'equal)))
+    (dolist (seed (append (and (null (cs-environment "FUZZ_SEED")) *cs-random-kept*)
+                          (loop for i from seed repeat rounds collect i)))
+      (multiple-value-bind (faults steps) (cs-random-round seed)
+        (dolist (fault faults) (incf (gethash (cl-ppcre:regex-replace-all "\\d+" fault "N") kinds 0)))
+        (when faults
+          (when (<= (incf failed) 5)
+            (format t "~&random sync, seed ~d (FUZZ_SEED=~d FUZZ_ROUNDS=1 tools/test.sh):~%~{  ~a~%~}found:~%~{  ~a~%~}"
+                    seed seed steps faults)))))
+    (is = 0 failed "~d of ~d random rounds found something wrong~@[: ~{~a (~d)~^, ~}~]" failed rounds
+        (loop for (words . count) in (sort (alexandria:hash-table-alist kinds) #'> :key #'cdr)
+              collect words collect count))))

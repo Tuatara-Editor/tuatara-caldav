@@ -22,7 +22,7 @@ what to do when a sync fails.
 
 ## What it needs
 
-- Tuatara 0.90.63 or later.
+- Tuatara 0.90.73 or later.
 - `curl`, which makes every request, and `secret-tool`, which keeps the
   server's password in your desktop's keyring. Most Linux systems have them.
 - A CalDAV server, set up as the manual says.
@@ -107,7 +107,10 @@ tools/test.sh
 
 runs its tests against a Tuatara source tree: `../tuatara` beside this
 repository, or `../../tuatara` beside the directory it is in, unless
-`TUATARA_SOURCE` names another. How a package is laid out and which of
+`TUATARA_SOURCE` names another. One test syncs random changes on both
+sides; `FUZZ_ROUNDS=2000` runs that many rounds of it, `FUZZ_SEED=N
+FUZZ_ROUNDS=1` the round a failure named again, and `FUZZ_SHOW=1` shows
+the file and the server after each sync. How a package is laid out and which of
 Tuatara's names it may use are in Tuatara's
 [HACKING.org](https://github.com/Tuatara-Editor/tuatara/blob/main/HACKING.org);
 bug reports, ideas and how changes are made in

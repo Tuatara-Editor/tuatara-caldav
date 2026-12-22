@@ -9,7 +9,8 @@ When calendars are synced, and what each command does.
 
 The calendars sync on their own, a few seconds after Tuatara starts and then
 every minute, in the background. Nothing is said unless something changed or
-failed. A failure is told once, not again every minute while it lasts.
+failed. A failure is told once, not again while it lasts: a subscription, asked
+for once an hour, is told of once too.
 
 A sync that finds nothing changed costs one request for each account's
 calendars, and leaves the calendars' file and what is kept apart from it as they
@@ -31,16 +32,19 @@ sync only when asked.
 ~C-c s s~ (=caldav-sync=) syncs every account's calendars and fetches the
 subscriptions, in the background. The first sync writes the calendars' file
 (chapter 1), a heading for each calendar, and the agenda shows its events. The
-key works in an Org file or the agenda; =M-x caldav-sync= works anywhere.
+heading of a calendar with no events comes back at each sync when you delete
+it; leave a calendar you do not want out with =:calendars= (chapter 3). The key
+works in an Org file or the agenda; ~M-x caldav-sync~ works anywhere.
 
 A sync sends what you changed in an entry and fetches what changed on the server
 since the last sync, then writes it into its entry. Only the lines that differ
 are changed, as one step to undo, and the file is saved. Your own lines in an
-entry (notes, checkboxes, clocks, properties of your own) are kept when the
-server's version is written. When the file is open with changes you have not
-saved, the sync writes beside them and leaves the saving to you; its line says
-so. A sync on its own never asks a question. While a sync runs, ~C-c s s~ says
-so and starts no other.
+entry (notes, checkboxes, clocks, properties of your own) and the keyword,
+priority and deadline you gave an event are kept when the server's version is
+written. A checkbox is a line of yours, never an event. When the file is open
+with changes you have not saved, the sync writes beside them and leaves the
+saving to you; its line says so. A sync on its own never asks a question. While
+a sync runs, ~C-c s s~ says so and starts no other.
 
 After each sync Tuatara says what it did in one line, and what failed after
 =failed:=. ~C-h e~ shows the messages again. A failed sync is also told as a
@@ -51,18 +55,36 @@ notification, on the desktop and in =*Notifications*= (~C-h N~).
 - New entries under a calendar's heading become events on its server. Their UID
   is written into them.
 - Deleted on the server: the entry is deleted too. One that holds lines of yours
-  (notes, checkboxes, clocks, properties of your own) stays. It is tagged
-  =removed= and no longer synced, and its times are made inactive
-  (=[2026-11-05 Thu]=) so the agenda shows it no more. Delete it when you are
-  done with it.
+  (notes, checkboxes, clocks, properties of your own), a keyword, priority or
+  deadline you gave it, headings of yours under it, or a change not sent yet,
+  stays. It is tagged =removed= and no longer synced, and its times are made
+  inactive (=[2026-11-05 Thu]=) so the agenda shows it no more. Delete it when
+  you are done with it.
+- Copied, its =UID= line too: the entry that did not change is the event's, or
+  when both did, the one more like it. The other is not synced, and the sync
+  says so. Take its =UID= line out to make it an event of its own. When the
+  event is deleted on the server, the copy is tagged =removed= too.
+- Tagged =removed= or =conflict= while its event is on the server: the entry is
+  not synced, and the sync says so. An older caldav wrote a category of that
+  name as a tag. Take the tag off to sync the entry; the event keeps the
+  category. In the same way =cancelled=, written for a category, does not cancel
+  the event.
 - Deleted here: nothing happens on the server until ~C-c s d~ asks you. When you
   answer no, the entries are put back.
 - Cancelled here (~C-c X~, keyword =CANCELLED= or =CANCELED=): its event is
   deleted on the server at the next sync, so it leaves your other devices. The
   entry stays, tagged =removed= and no longer synced. The agenda still shows it,
-  cancelled. An entry cancelled before it was ever sent is not sent.
-- Changed on both sides: the server's version stands in the entry, and yours is
-  kept beside it, tagged =conflict= and no longer synced. Copy what you want
+  cancelled. An entry cancelled before it was ever sent is not sent. When you
+  take =CANCELLED= back while the sync is deleting the event, the entry is sent
+  as a new event.
+- Edited or deleted here while the sync was sending it as new: its =UID= is
+  written into it only when its title and its times are as they were. Otherwise
+  the next sync fetches the event as new, as if made elsewhere: an entry you
+  deleted comes back, and one you edited is sent as another event. Delete the
+  one you do not want (deleted, then ~C-c s d~). Nothing is overwritten.
+- Changed on both sides, or edited here while a sync was fetching it: the
+  server's version stands in the entry, and yours is kept after it, below the
+  headings under it, tagged =conflict= and no longer synced. Copy what you want
   from it and delete it.
 
 ** The other commands
@@ -79,12 +101,13 @@ background.
 calendars, or under a heading of its own.
 
 ~C-c s e~ (=caldav-export=) writes the entry at point and those under it, or the
-entries selected, as a calendar file, in the background. It works in Org files
-only.
+entries selected, as a calendar file, in the background. An entry whose times no
+calendar can say is left out, and the message names it and says why. It works in
+Org files only.
 
 ** A new event
 
-~C-c s n~ (=caldav-event-new=, or =M-x caldav-event-new= anywhere) asks which
+~C-c s n~ (=caldav-event-new=, or ~M-x caldav-event-new~ anywhere) asks which
 calendar when you have more than one, then the event's title, its place (~RET~
 for none) and its time in the calendar. A form opens with the cursor between the
 description block's two lines. Write the description there, or nothing.

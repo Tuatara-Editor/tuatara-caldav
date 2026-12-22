@@ -25,8 +25,13 @@ The examples write =you= for your user name, =EteSync= for an account's name and
    make it runnable:
 
    #+begin_example
+   sha256sum ~/.local/bin/etesync-dav
    chmod +x ~/.local/bin/etesync-dav
    #+end_example
+
+   Compare the sum with the one the releases page shows for the file, when it
+   shows one. That finds a damaged download. It does not prove who made the
+   file, so take it from that address alone.
 
    =pipx install etesync-dav= works too. On the newest Python versions one of
    its parts may not build, and the download always works.
