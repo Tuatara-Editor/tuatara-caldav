@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>caldav Manual</strong>
-<small>for Tuatara 0.90.63 and later</small>
+<small>for Tuatara 0.90.73 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -41,8 +41,12 @@ your desktop's keyring. Pick one of two ways to have a server:</p>
 <li><p>Download etesync-dav for Linux from its releases page,
    <a href="https://github.com/etesync/etesync-dav/releases">https://github.com/etesync/etesync-dav/releases</a>, into <code>~/.local/bin/</code>, and
    make it runnable:</p>
-<pre class="ex">   chmod +x ~/.local/bin/etesync-dav
+<pre class="ex">   sha256sum ~/.local/bin/etesync-dav
+   chmod +x ~/.local/bin/etesync-dav
 </pre>
+<p>   Compare the sum with the one the releases page shows for the file, when it
+   shows one. That finds a damaged download. It does not prove who made the
+   file, so take it from that address alone.</p>
 <p>   <code>pipx install etesync-dav</code> works too. On the newest Python versions one of
    its parts may not build, and the download always works.</p>
 </li>

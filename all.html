@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>caldav Manual</strong>
-<small>for Tuatara 0.90.63 and later</small>
+<small>for Tuatara 0.90.73 and later</small>
 <p class="tools"><a href="index.html">By chapter</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -22,7 +22,7 @@
 <main>
 <article>
 <h1>caldav Manual</h1>
-<p class="lead">for Tuatara 0.90.63 and later, every chapter on one page</p>
+<p class="lead">for Tuatara 0.90.73 and later, every chapter on one page</p>
 <p>This manual is written with modal editing on, first and foremost. Where a command also has a key that works with modal editing off, it is given as well, as the non-modal key.</p>
 <section class="chapter" id="01-what-caldav-is">
 <h1 id="01-what-caldav-is--what-caldav-is">What caldav is</h1>
@@ -88,7 +88,8 @@ is read into the agenda and never sent back. Each one is written as an Org file
 of its own in the cache, which the agenda reads among its files. A sync you ask
 for asks for every subscription, and a sync on its own asks once an hour at
 most. Its server is asked only whether it changed since, and the file is fetched
-and written again only when it did.</p>
+and written again only when it did, or when it is 30 days old, as the times
+written in it are those around the day it was written.</p>
 <pre class="ex"><code class="language-lisp">(setf *caldav-subscriptions*
       '((:name &quot;Holidays&quot; :url &quot;https://example.org/holidays.ics&quot;)))
 </code></pre>
@@ -115,8 +116,12 @@ your desktop's keyring. Pick one of two ways to have a server:</p>
 <li><p>Download etesync-dav for Linux from its releases page,
    <a href="https://github.com/etesync/etesync-dav/releases">https://github.com/etesync/etesync-dav/releases</a>, into <code>~/.local/bin/</code>, and
    make it runnable:</p>
-<pre class="ex">   chmod +x ~/.local/bin/etesync-dav
+<pre class="ex">   sha256sum ~/.local/bin/etesync-dav
+   chmod +x ~/.local/bin/etesync-dav
 </pre>
+<p>   Compare the sum with the one the releases page shows for the file, when it
+   shows one. That finds a damaged download. It does not prove who made the
+   file, so take it from that address alone.</p>
 <p>   <code>pipx install etesync-dav</code> works too. On the newest Python versions one of
    its parts may not build, and the download always works.</p>
 </li>
@@ -224,12 +229,15 @@ showed. For Radicale give the one you gave <code>htpasswd</code>.</p>
 <h2 id="03-accounts-and-passwords--the-password-in-a-gnupg-file"><span class="num">3.2</span> The password in a GnuPG file</h2>
 <p>Instead of the keyring, the password can be kept in a file encrypted with GnuPG
 and given by a command, as mbsync's <code>PassCmd</code> gives one:</p>
-<pre class="ex">printf '%s\n' 'THE-PASSWORD' | gpg --symmetric --output ~/.etesync-pass.gpg
+<pre class="ex">read -rs password
+printf '%s\n' &quot;$password&quot; | gpg --symmetric --output ~/.etesync-pass.gpg
+unset password
 chmod 600 ~/.etesync-pass.gpg
 </pre>
-<p>The first command asks for a passphrase for the file. Clear your shell's history
-of that line afterwards, or type the password into a file and encrypt the file,
-then delete it. Then give the account a <code>:password-command</code>:</p>
+<p>The first line, in bash or zsh, waits for the password: type or paste it and
+press <kbd>RET</kbd>. Nothing is shown, and the password is neither in the shell's
+history nor on a command line other programs can see. The second line asks for a
+passphrase for the file. Then give the account a <code>:password-command</code>:</p>
 <pre class="ex"><code class="language-lisp">'((:name &quot;EteSync&quot; :url &quot;http://localhost:37358/&quot; :user &quot;you&quot;
    :password-command
    &quot;gpg --quiet --for-your-eyes-only --no-tty --decrypt ~/.etesync-pass.gpg&quot;))
@@ -287,7 +295,8 @@ are <code>* Personal</code> and <code>* Personal (Work)</code>, and each can be 
 <h2 id="04-syncing--automatic-syncing"><span class="num">4.1</span> Automatic syncing</h2>
 <p>The calendars sync on their own, a few seconds after Tuatara starts and then
 every minute, in the background. Nothing is said unless something changed or
-failed. A failure is told once, not again every minute while it lasts.</p>
+failed. A failure is told once, not again while it lasts: a subscription, asked
+for once an hour, is told of once too.</p>
 <p>A sync that finds nothing changed costs one request for each account's
 calendars, and leaves the calendars' file and what is kept apart from it as they
 were. When the file is as the last sync left it, it is not even read. Each
@@ -303,15 +312,18 @@ sync only when asked.</p>
 <p><kbd>C-c s s</kbd> (<code>caldav-sync</code>) syncs every account's calendars and fetches the
 subscriptions, in the background. The first sync writes the calendars' file
 (chapter 1), a heading for each calendar, and the agenda shows its events. The
-key works in an Org file or the agenda; <code>M-x caldav-sync</code> works anywhere.</p>
+heading of a calendar with no events comes back at each sync when you delete
+it; leave a calendar you do not want out with <code>:calendars</code> (chapter 3). The key
+works in an Org file or the agenda; <kbd>M-x caldav-sync</kbd> works anywhere.</p>
 <p>A sync sends what you changed in an entry and fetches what changed on the server
 since the last sync, then writes it into its entry. Only the lines that differ
 are changed, as one step to undo, and the file is saved. Your own lines in an
-entry (notes, checkboxes, clocks, properties of your own) are kept when the
-server's version is written. When the file is open with changes you have not
-saved, the sync writes beside them and leaves the saving to you; its line says
-so. A sync on its own never asks a question. While a sync runs, <kbd>C-c s s</kbd> says
-so and starts no other.</p>
+entry (notes, checkboxes, clocks, properties of your own) and the keyword,
+priority and deadline you gave an event are kept when the server's version is
+written. A checkbox is a line of yours, never an event. When the file is open
+with changes you have not saved, the sync writes beside them and leaves the
+saving to you; its line says so. A sync on its own never asks a question. While
+a sync runs, <kbd>C-c s s</kbd> says so and starts no other.</p>
 <p>After each sync Tuatara says what it did in one line, and what failed after
 <code>failed:</code>. <kbd>C-h e</kbd> shows the messages again. A failed sync is also told as a
 notification, on the desktop and in <code>*Notifications*</code> (<kbd>C-h N</kbd>).</p>
@@ -320,18 +332,36 @@ notification, on the desktop and in <code>*Notifications*</code> (<kbd>C-h N</kb
 <li>New entries under a calendar's heading become events on its server. Their UID
   is written into them.</li>
 <li>Deleted on the server: the entry is deleted too. One that holds lines of yours
-  (notes, checkboxes, clocks, properties of your own) stays. It is tagged
-  <code>removed</code> and no longer synced, and its times are made inactive
-  (<code>[2026-11-05 Thu]</code>) so the agenda shows it no more. Delete it when you are
-  done with it.</li>
+  (notes, checkboxes, clocks, properties of your own), a keyword, priority or
+  deadline you gave it, headings of yours under it, or a change not sent yet,
+  stays. It is tagged <code>removed</code> and no longer synced, and its times are made
+  inactive (<code>[2026-11-05 Thu]</code>) so the agenda shows it no more. Delete it when
+  you are done with it.</li>
+<li>Copied, its <code>UID</code> line too: the entry that did not change is the event's, or
+  when both did, the one more like it. The other is not synced, and the sync
+  says so. Take its <code>UID</code> line out to make it an event of its own. When the
+  event is deleted on the server, the copy is tagged <code>removed</code> too.</li>
+<li>Tagged <code>removed</code> or <code>conflict</code> while its event is on the server: the entry is
+  not synced, and the sync says so. An older caldav wrote a category of that
+  name as a tag. Take the tag off to sync the entry; the event keeps the
+  category. In the same way <code>cancelled</code>, written for a category, does not cancel
+  the event.</li>
 <li>Deleted here: nothing happens on the server until <kbd>C-c s d</kbd> asks you. When you
   answer no, the entries are put back.</li>
 <li>Cancelled here (<kbd>C-c X</kbd>, keyword <code>CANCELLED</code> or <code>CANCELED</code>): its event is
   deleted on the server at the next sync, so it leaves your other devices. The
   entry stays, tagged <code>removed</code> and no longer synced. The agenda still shows it,
-  cancelled. An entry cancelled before it was ever sent is not sent.</li>
-<li>Changed on both sides: the server's version stands in the entry, and yours is
-  kept beside it, tagged <code>conflict</code> and no longer synced. Copy what you want
+  cancelled. An entry cancelled before it was ever sent is not sent. When you
+  take <code>CANCELLED</code> back while the sync is deleting the event, the entry is sent
+  as a new event.</li>
+<li>Edited or deleted here while the sync was sending it as new: its <code>UID</code> is
+  written into it only when its title and its times are as they were. Otherwise
+  the next sync fetches the event as new, as if made elsewhere: an entry you
+  deleted comes back, and one you edited is sent as another event. Delete the
+  one you do not want (deleted, then <kbd>C-c s d</kbd>). Nothing is overwritten.</li>
+<li>Changed on both sides, or edited here while a sync was fetching it: the
+  server's version stands in the entry, and yours is kept after it, below the
+  headings under it, tagged <code>conflict</code> and no longer synced. Copy what you want
   from it and delete it.</li>
 </ul>
 <h2 id="04-syncing--the-other-commands"><span class="num">4.4</span> The other commands</h2>
@@ -344,10 +374,11 @@ background.</p>
 <p><kbd>C-c s i</kbd> (<code>caldav-import</code>) reads a calendar file (<code>.ics</code>) under one of your
 calendars, or under a heading of its own.</p>
 <p><kbd>C-c s e</kbd> (<code>caldav-export</code>) writes the entry at point and those under it, or the
-entries selected, as a calendar file, in the background. It works in Org files
-only.</p>
+entries selected, as a calendar file, in the background. An entry whose times no
+calendar can say is left out, and the message names it and says why. It works in
+Org files only.</p>
 <h2 id="04-syncing--a-new-event"><span class="num">4.5</span> A new event</h2>
-<p><kbd>C-c s n</kbd> (<code>caldav-event-new</code>, or <code>M-x caldav-event-new</code> anywhere) asks which
+<p><kbd>C-c s n</kbd> (<code>caldav-event-new</code>, or <kbd>M-x caldav-event-new</kbd> anywhere) asks which
 calendar when you have more than one, then the event's title, its place (<kbd>RET</kbd>
 for none) and its time in the calendar. A form opens with the cursor between the
 description block's two lines. Write the description there, or nothing.</p>
@@ -368,9 +399,10 @@ it.</p>
 <ul>
 <li><code>SUMMARY</code> is the heading.</li>
 <li><code>DTSTART</code>, <code>DTEND</code> and <code>DURATION</code> are an active timestamp on your computer's
-  clock, such as <code>&lt;2026-11-03 Tue 09:00-10:00&gt;</code>, a range for several days.
-  A time range that ends before it starts, <code>22:00-06:00</code>, ends on the next
-  day, in a timestamp and in a date by rule alike.</li>
+  clock as it was when the entry was written (see below), such as <code>&lt;2026-11-03
+  Tue 09:00-10:00&gt;</code>, a range for several days. A time range that ends before it
+  starts, <code>22:00-06:00</code>, ends on the next day, in a timestamp and in a date by
+  rule alike.</li>
 <li>A weekly, monthly or yearly rule that Org's repeater can say is the repeater:
   <code>+1w</code>, <code>+2w</code>, <code>+1m</code>, <code>+1y</code>.</li>
 <li>A rule such as the second Tuesday, Mondays and Fridays, every other week on
@@ -384,16 +416,46 @@ it.</p>
   time elsewhere (<kbd>C-c C-s</kbd>) write the same notes. A change the calendar made
   to one time's title, place or end alone is not written, and is sent back as
   it was; it is dropped only when its time is cancelled, or no longer one of
-  the event's. A moved time keeps its own title and place. Taking a note of a
-  move away puts that time back where the rule has it.</li>
+  the event's. A moved time keeps its own title, place and length. Taking a
+  note of a move away puts that time back where the rule has it. When you move
+  the whole event to another time of day, the times cancelled, moved and changed
+  stay those of the same days.</li>
 <li>A rule Org cannot say, such as the last weekday of a month, is each time
-  written out within the days kept (a year back, two ahead, at most 500 times),
-  with the rule in the <code>RRULE</code> property. These times belong to the calendar and
-  are never sent back.</li>
+  written out within the days kept: two years ahead and a year back, at most 500
+  times, those ahead first. The rule is in the <code>RRULE</code> property, and when the
+  event goes on after the times written, <code>WRITTEN-UNTIL</code> holds the last day they
+  cover. A sync writes the times after them once half of them are past, and
+  changes nothing else in the entry. These times belong to the calendar and are
+  never sent back. A timestamp of your own on a line beside them stays. Such
+  an entry without a <code>UID</code>, a copy for one, is sent as a new event in the
+  plainest form calendars agree on: it starts at the first time written that
+  its rule gives, a time of the rule not written is left out (<code>EXDATE</code>), one
+  written that the rule does not give is added (<code>RDATE</code>), and one the rule
+  gives that lasts otherwise is a change of that time (<code>RECURRENCE-ID</code>). When
+  <code>WRITTEN-UNTIL</code> says the event goes on, so does its rule; else the rule
+  ends at the last time written. Times before the first written are not sent.
+  A rule that ends after a count (<code>COUNT</code>) and goes on after the times written
+  is not sent: the count is from a start the entry does not hold. The sync
+  names the entry; write its rule with an end day (<code>UNTIL</code>) in place of the
+  count. Nor is one of two rules that goes on, each with its times from its
+  own start.</li>
 <li>A task's <code>DUE</code>, <code>DTSTART</code> and <code>COMPLETED</code> are <code>TODO</code> with <code>DEADLINE</code>,
-  <code>SCHEDULED</code>, <code>DONE</code> and <code>CLOSED</code>.</li>
+  <code>SCHEDULED</code>, <code>DONE</code> and <code>CLOSED</code>. What the calendar has as a task stays one,
+  with a date or without; a new one is a <code>TODO</code> with a <code>DEADLINE</code>. Its dates are
+  those two alone: a timestamp in its text is yours, and is not sent. One that
+  repeats has its rule in the <code>RRULE</code> property, kept as the calendar wrote it.
+  Marked <code>DONE</code>, it moves on at the next sync to its next time, as a repeater
+  of Org does: <code>TODO</code> again, its <code>DEADLINE</code> and <code>SCHEDULED</code> moved, the times the
+  rule leaves out passed over in whatever zone they are written, and so on the
+  server too. A <code>COUNT</code> in its rule is lowered by every time passed, those left
+  out too. Done at its last time, it is done for good. A task with two rules
+  stays done, as the times of each would move apart: set its next time by
+  hand.</li>
 <li><code>LOCATION</code> is the <code>LOCATION</code> property.</li>
-<li><code>CATEGORIES</code> are tags. <code>Public Holiday</code> is <code>Public_Holiday</code>.</li>
+<li><code>CATEGORIES</code> are tags. <code>Public Holiday</code> is <code>Public_Holiday</code>. A category named
+  <code>cancelled</code>, <code>removed</code> or <code>conflict</code> is not written, as those tags say how an
+  entry stands, and is sent back as it was.</li>
+<li>An event with no <code>SUMMARY</code> has the heading <code>(no title)</code>, which is not sent.</li>
 <li><code>STATUS:CANCELLED</code> is the tag <code>cancelled</code>.</li>
 <li><code>DESCRIPTION</code> is an example block named <code>description</code>.</li>
 </ul>
@@ -406,6 +468,10 @@ with an event for each time of an entry, is read into one entry, and sent back
 as one event at the next sync. Everything else the calendar keeps of an event
 (attendees, alarms, its own properties) is kept as it was. Times the entry
 still says as the calendar did are sent as the calendar wrote them.</p>
+<p>The sync remembers the time zone each entry was written in. When your computer's
+time zone changes, the entries stay as they are, and their times, those you
+change too, are read on the clock of the zone they were written in. An event
+written again, as it changed on the server, is in the new zone.</p>
 <p>Words from a calendar stay words. A title, a place and a UID each stay on one
 line, a description stays inside its block, and none can become a heading, a
 link, a timestamp, a clock or a note the agenda reads.</p>
@@ -456,13 +522,17 @@ character.</p>
 <li>A sync fetches at most 2,000 events of one calendar, and the next sync
   fetches the rest. A first sync of a large calendar shows part of it until
   then.</li>
+<li>What changed in a calendar is read from the server in at most 1,000 parts, for
+  a server that gives it in parts. Past that, every event is listed instead.</li>
 <li>A <code>:password-command</code> is given two minutes, time to type a passphrase in
   gpg's window.</li>
-<li>No more than 10,000 occurrences of one event are worked out at once.</li>
-<li>The rules of one calendar file, or of one sync of a calendar, look at no
-  more than 4,000,000 days together (a rule of hours, minutes or seconds counts
-  its times), and no more than four rules of one event or time zone are read.
-  Past that, the file's rules give no more times.</li>
+<li>No more than 10,000 occurrences of one event are worked out at once, and no
+  more than 500 times of an event are written out one by one (chapter 5).</li>
+<li>One rule of recurrence looks at no more than 1,000,000 days, and the rules of
+  one calendar file, or of one sync of a calendar, at no more than 4,000,000
+  together (a rule of hours, minutes or seconds counts its times). No more than
+  four rules of one event or time zone are read. Past that, the rules give no
+  more times.</li>
 </ul>
 <p>An account's server written with its default port (<code>https://host:443/</code>) and
 without it (<code>https://host/</code>) is one server, so the hrefs it answers with are
@@ -473,17 +543,16 @@ bound where you pressed it (chapter 4). Start with <kbd>C-c s l</kbd>, which onl
 the server for its calendars and says what it found, or why it could not.</p>
 <h2 id="06-safety-limits-and-failures--messages"><span class="num">6.4</span> Messages</h2>
 <p>After a failed sync the message names the account or calendar and says why, in
-curl's own words when the server could not be reached (<code>Could not connect to
-server</code>, <code>Could not resolve host</code>, <code>Operation timed out</code>).</p>
+curl's own words when the server could not be reached.</p>
 <ul>
 <li><code>No password for ... in the keyring</code>: the keyring step of chapter 3 was not
   done for that user name, or was done for a different one than the init file
   says.</li>
 <li><code>refused the name and password</code>: the password in the keyring is not the
   server's. For EteSync it is the <code>manage get</code> one, not your EteSync one.</li>
-<li><code>not reached: Could not connect to server</code>: the server is not running
-  (<code>etesync-dav</code>, or <code>sudo systemctl status radicale</code>), or Tailscale is off on
-  this device (<code>tailscale status</code>).</li>
+<li><code>not reached:</code>, with curl's words after it: when they say that it could not
+  connect, the server is not running (<code>etesync-dav</code>, or <code>sudo systemctl status
+  radicale</code>), or Tailscale is off on this device (<code>tailscale status</code>).</li>
 <li><code>is not https, nor on this machine</code>: an <code>http://</code> address of another computer.
   Use its <code>https://...ts.net/</code> address (chapter 2, B, step 7).</li>
 <li><code>is not where the server of ... may send a request</code>: the server's answer
@@ -492,8 +561,21 @@ server</code>, <code>Could not resolve host</code>, <code>Operation timed out</c
 <li><code>is no address of the form https://host/path</code>: the address names a user
   before its host (<code>https://you@host/</code>). Take the user out; it goes in <code>:user</code>.
   A server that sends a request on to such an address is not followed.</li>
-<li><code>says no calendars</code>: make a calendar first, in chapter 2 B step 4 or in
-  EteSync.</li>
+<li><code>N events not given by the server (503)</code>: the server failed on those events
+  alone, named none of them in its answer (<code>no answer for it</code>), or gave no tag
+  of them (<code>no tag of it</code>). The next sync asks for them again, and their
+  entries stay; a change you make to one meanwhile is sent as any other.</li>
+<li><code>the server's answer was cut short</code>, <code>lists only part of its events</code>: nothing
+  is taken for deleted from such an answer. The next sync asks again. A listing
+  that names no event while the calendar had some is asked again in another
+  way first.</li>
+<li><code>the event at ... could not be read</code>: what the server holds at that address is
+  no calendar file. It has no entry here until it is mended there.</li>
+<li><code>says no calendars for ...</code>: the address answered, but did not say where that
+  user's calendars are. It is another address than the server's own, or no
+  CalDAV server: check <code>:url</code> and <code>:user</code> (chapter 3).</li>
+<li><code>NAME: no calendars</code>, from <kbd>C-c s l</kbd>: the account has none yet. Make one, in
+  chapter 2 B step 4 or in EteSync.</li>
 </ul>
 </section>
 <section class="chapter" id="07-every-command-and-setting">

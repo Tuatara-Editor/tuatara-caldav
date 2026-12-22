@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>caldav Manual</strong>
-<small>for Tuatara 0.90.63 and later</small>
+<small>for Tuatara 0.90.73 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -28,9 +28,10 @@
 <ul>
 <li><code>SUMMARY</code> is the heading.</li>
 <li><code>DTSTART</code>, <code>DTEND</code> and <code>DURATION</code> are an active timestamp on your computer's
-  clock, such as <code>&lt;2026-11-03 Tue 09:00-10:00&gt;</code>, a range for several days.
-  A time range that ends before it starts, <code>22:00-06:00</code>, ends on the next
-  day, in a timestamp and in a date by rule alike.</li>
+  clock as it was when the entry was written (see below), such as <code>&lt;2026-11-03
+  Tue 09:00-10:00&gt;</code>, a range for several days. A time range that ends before it
+  starts, <code>22:00-06:00</code>, ends on the next day, in a timestamp and in a date by
+  rule alike.</li>
 <li>A weekly, monthly or yearly rule that Org's repeater can say is the repeater:
   <code>+1w</code>, <code>+2w</code>, <code>+1m</code>, <code>+1y</code>.</li>
 <li>A rule such as the second Tuesday, Mondays and Fridays, every other week on
@@ -44,16 +45,46 @@
   time elsewhere (<kbd>C-c C-s</kbd>) write the same notes. A change the calendar made
   to one time's title, place or end alone is not written, and is sent back as
   it was; it is dropped only when its time is cancelled, or no longer one of
-  the event's. A moved time keeps its own title and place. Taking a note of a
-  move away puts that time back where the rule has it.</li>
+  the event's. A moved time keeps its own title, place and length. Taking a
+  note of a move away puts that time back where the rule has it. When you move
+  the whole event to another time of day, the times cancelled, moved and changed
+  stay those of the same days.</li>
 <li>A rule Org cannot say, such as the last weekday of a month, is each time
-  written out within the days kept (a year back, two ahead, at most 500 times),
-  with the rule in the <code>RRULE</code> property. These times belong to the calendar and
-  are never sent back.</li>
+  written out within the days kept: two years ahead and a year back, at most 500
+  times, those ahead first. The rule is in the <code>RRULE</code> property, and when the
+  event goes on after the times written, <code>WRITTEN-UNTIL</code> holds the last day they
+  cover. A sync writes the times after them once half of them are past, and
+  changes nothing else in the entry. These times belong to the calendar and are
+  never sent back. A timestamp of your own on a line beside them stays. Such
+  an entry without a <code>UID</code>, a copy for one, is sent as a new event in the
+  plainest form calendars agree on: it starts at the first time written that
+  its rule gives, a time of the rule not written is left out (<code>EXDATE</code>), one
+  written that the rule does not give is added (<code>RDATE</code>), and one the rule
+  gives that lasts otherwise is a change of that time (<code>RECURRENCE-ID</code>). When
+  <code>WRITTEN-UNTIL</code> says the event goes on, so does its rule; else the rule
+  ends at the last time written. Times before the first written are not sent.
+  A rule that ends after a count (<code>COUNT</code>) and goes on after the times written
+  is not sent: the count is from a start the entry does not hold. The sync
+  names the entry; write its rule with an end day (<code>UNTIL</code>) in place of the
+  count. Nor is one of two rules that goes on, each with its times from its
+  own start.</li>
 <li>A task's <code>DUE</code>, <code>DTSTART</code> and <code>COMPLETED</code> are <code>TODO</code> with <code>DEADLINE</code>,
-  <code>SCHEDULED</code>, <code>DONE</code> and <code>CLOSED</code>.</li>
+  <code>SCHEDULED</code>, <code>DONE</code> and <code>CLOSED</code>. What the calendar has as a task stays one,
+  with a date or without; a new one is a <code>TODO</code> with a <code>DEADLINE</code>. Its dates are
+  those two alone: a timestamp in its text is yours, and is not sent. One that
+  repeats has its rule in the <code>RRULE</code> property, kept as the calendar wrote it.
+  Marked <code>DONE</code>, it moves on at the next sync to its next time, as a repeater
+  of Org does: <code>TODO</code> again, its <code>DEADLINE</code> and <code>SCHEDULED</code> moved, the times the
+  rule leaves out passed over in whatever zone they are written, and so on the
+  server too. A <code>COUNT</code> in its rule is lowered by every time passed, those left
+  out too. Done at its last time, it is done for good. A task with two rules
+  stays done, as the times of each would move apart: set its next time by
+  hand.</li>
 <li><code>LOCATION</code> is the <code>LOCATION</code> property.</li>
-<li><code>CATEGORIES</code> are tags. <code>Public Holiday</code> is <code>Public_Holiday</code>.</li>
+<li><code>CATEGORIES</code> are tags. <code>Public Holiday</code> is <code>Public_Holiday</code>. A category named
+  <code>cancelled</code>, <code>removed</code> or <code>conflict</code> is not written, as those tags say how an
+  entry stands, and is sent back as it was.</li>
+<li>An event with no <code>SUMMARY</code> has the heading <code>(no title)</code>, which is not sent.</li>
 <li><code>STATUS:CANCELLED</code> is the tag <code>cancelled</code>.</li>
 <li><code>DESCRIPTION</code> is an example block named <code>description</code>.</li>
 </ul>
@@ -66,6 +97,10 @@ with an event for each time of an entry, is read into one entry, and sent back
 as one event at the next sync. Everything else the calendar keeps of an event
 (attendees, alarms, its own properties) is kept as it was. Times the entry
 still says as the calendar did are sent as the calendar wrote them.</p>
+<p>The sync remembers the time zone each entry was written in. When your computer's
+time zone changes, the entries stay as they are, and their times, those you
+change too, are read on the clock of the zone they were written in. An event
+written again, as it changed on the server, is in the new zone.</p>
 <p>Words from a calendar stay words. A title, a place and a UID each stay on one
 line, a description stays inside its block, and none can become a heading, a
 link, a timestamp, a clock or a note the agenda reads.</p>
