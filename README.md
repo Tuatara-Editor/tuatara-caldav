@@ -4,9 +4,9 @@ Read the manual:
 [tuatara-editor.github.io/tuatara-caldav](https://tuatara-editor.github.io/tuatara-caldav/).
 
 Tuatara's agenda shared with GNOME Calendar, Thunderbird and phones, through
-a CalDAV server all of them use: Radicale, which Fedora, Debian, Ubuntu and
-Arch package, or EteSync through its own local bridge, etesync-dav, which
-keeps the calendars encrypted end to end. One of the Tuatara project's
+a CalDAV server all of them use: Radicale, which Fedora, openSUSE, Debian,
+Ubuntu and Arch package, or EteSync through its own local bridge, etesync-dav,
+which keeps the calendars encrypted end to end. One of the Tuatara project's
 packages, not part of the editor.
 
 The calendars are kept in an Org file and synced in both directions, in the
@@ -33,6 +33,7 @@ Check the two programs in a terminal with `curl --version` and
 | System | Command |
 |---|---|
 | Fedora | `sudo dnf install curl libsecret` |
+| openSUSE | `sudo zypper install curl secret-tool` |
 | Ubuntu, Debian | `sudo apt install curl libsecret-tools` |
 | Arch, Omarchy | `sudo pacman -S curl libsecret` |
 | Fedora Silverblue, other atomic systems | `rpm-ostree install libsecret`, then restart |
